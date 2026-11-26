@@ -1,7 +1,10 @@
-# The compositor exports WAYLAND_DISPLAY to the user manager after it starts,
-# so an early start fails and a restart picks it up.
+# The compositor starts graphical-session.target after it gives
+# WAYLAND_DISPLAY to the user manager, so the daemon starts with the desktop
+# and stops with it.
 [Unit]
 Description=CrownOS computer-use daemon for AI agents
+PartOf=graphical-session.target
+After=graphical-session.target
 ConditionPathExists=!/run/archiso
 StartLimitIntervalSec=0
 
@@ -13,4 +16,4 @@ RestartSec=3
 Nice=5
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target

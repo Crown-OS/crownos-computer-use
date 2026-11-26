@@ -3,7 +3,11 @@
 # Builds the checkout this file lives in, so run makepkg from packaging/ with
 # the sibling path dependencies checked out next to the repository, as
 # .github/workflows/package.yml does: ../crownos-config, ../crownos-ipc,
-# ../crownos-protocols and ../crownui (plus whatever those path-depend on).
+# ../crownos-protocols, ../crownos-secrets-manager and ../crownui (plus whatever
+# those path-depend on).
+#
+# The user unit has no default.target.wants link: the installer enables it
+# with `systemctl --global enable` when the user chooses the Advanced AI level.
 
 pkgname=crownos-computer-use
 pkgver=0.1.0
@@ -34,7 +38,5 @@ package() {
   cd "$_workspace"
   install -Dm755 "$srcdir"/target/release/{crownos-computer-use,crownos-events} -t "$pkgdir/usr/bin"
   install -Dm644 packaging/systemd/crownos-computer-use.service -t "$pkgdir/usr/lib/systemd/user"
-  install -d "$pkgdir/usr/lib/systemd/user/default.target.wants"
-  ln -s ../crownos-computer-use.service "$pkgdir/usr/lib/systemd/user/default.target.wants/crownos-computer-use.service"
   install -Dm644 LICENSE-{MIT,APACHE} -t "$pkgdir/usr/share/licenses/$pkgname"
 }

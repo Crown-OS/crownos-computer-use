@@ -1,14 +1,17 @@
 //! `crownos-computer-use`: the one process the compositor trusts to see and drive windows for
 //! agents. `crownos-computer-use mcp` is the stdio bridge an agent launches to reach it.
 
+mod agent_workspaces;
 mod agents;
 mod browser_choice;
 mod daemon;
+mod outbox;
 mod resolve;
 mod secret_typing;
 mod server;
 mod typed_fields;
 mod util;
+mod workspace_state;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

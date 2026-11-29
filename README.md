@@ -29,12 +29,62 @@ claude mcp add crownos -- crownos-computer-use mcp
 crownos-events tail                        # window and focus events for hook scripts
 ```
 
-Tools an agent gets: `list_windows`, `snapshot`, `find`, `act`, `type_secret`, `fill_login`, `screenshot`, `focus`, `close`,
-`make_visible`, `make_hidden`, `launch` (with `headless` the program opens on the agent
-workspace, out of the user's way), `agent_workspace`, `open_url`. `CROWNOS_AGENT_NAME` and
-`CROWNOS_AGENT_COLOR` name the agent and colour its cursor. Text read from windows is returned
-under an `untrusted_content` marker. Nothing is ever typed into an element that holds a secret,
-and each agent gets at most 20 actions a second.
+Tools an agent gets: `begin_task`, `end_task`, `list_windows`, `snapshot`, `find`, `act`,
+`type_secret`, `fill_login`, `screenshot`, `focus`, `close`, `make_visible`, `make_hidden`,
+`launch` (with `headless` the program opens on the agent's own workspace, out of the user's way),
+`agent_workspace`, `open_url`. Text read from windows is returned under an `untrusted_content`
+marker. Nothing is ever typed into an element that holds a secret, and each agent gets at most 20
+actions a second.
+
+The agent's name is `CROWNOS_AGENT_NAME` when it is set. Else it comes from the name that the MCP
+client gives at `initialize`: `claude-code` is "Claude", `codex` is "Codex", `gemini-cli` is
+"Gemini", `opencode` is "opencode", and another client is its own name with a capital letter. The
+compositor gives each agent its colour. The agent is the parent process of `crownos-computer-use
+mcp`, and the bridge tells the daemon its pid in `hello`.
+
+## Each agent's own workspace
+
+Each agent works on a workspace of its own, out of the user's sight, through
+`crownos_agent_workspace_v1`. The daemon makes it at `begin_task`, or at the first `launch` with
+`headless`, `open_url`, `make_hidden`, `agent_workspace` or pointer action. An agent that only
+reads windows never gets one, and crownbar, which says hello with agent pid 0, never gets one.
+
+- **Task tag.** `begin_task {title}` names the task in 2 to 4 words, such as "Edit website
+  text". The user sees it as the workspace's tag. Without `begin_task` the tag is the agent's
+  name. `end_task` tells the compositor that the task is complete. The workspace stays with its
+  windows.
+- **Programs and pages.** `launch` with `headless` sets `WORKSPACE=agent-<n>`. `open_url` opens
+  each page in a new window of the agent browser and moves that window to the agent's workspace.
+  `make_hidden` moves a window there.
+- **Cursor.** The agent's cursor is made at its first pointer action, with `create_cursor_in`,
+  and works only in the agent's workspace. Each new `wl_seat` takes the input away from GPUI
+  apps, so an agent that never points makes none.
+- **Glow.** For each action on a window (`act`, `type_secret`, `fill_login`, `focus`, `close`)
+  the daemon sends `acting_on`, so a screen of the user that shows the window glows in the
+  agent's colour.
+- **Takeover (pause).** When the user clicks Takeover, the compositor revokes the agent's cursor
+  and sends `paused`. From then on the daemon does nothing for the agent: `act`, `type_secret`
+  and `fill_login` answer `Paused`, and `snapshot`, `find`, `screenshot`, `focus`, `close`,
+  `make_visible`, `make_hidden`, `launch`, `open_url` and `begin_task` fail with the
+  `error_code::PAUSED` error. The MCP bridge then asks `pause_state` once a second and sends the
+  call again when the agent may go on.
+- **Resume.** After `resumed` the agent continues in the same workspace and gets a new cursor
+  at its next pointer action.
+- **Stop.** After `stopped` each of those calls answers `Stopped` (or the `error_code::STOPPED`
+  error) with "The user stopped this task. Tell the user what you finished and what is left."
+  The agent stops and reports. Its next `begin_task` starts a new task in a new workspace.
+- **Close.** After `closed` the daemon forgets the workspace. The next request that needs one
+  makes a new one.
+- **Leave.** When the agent disconnects, the daemon destroys its workspace object, and the
+  compositor keeps the workspace as finished.
+
+`pause_state {agent_pid}` tells the agent hooks whether an agent may go on. When several
+connections have the same agent pid, a paused one wins. An unknown pid is `Running`.
+
+Input never goes to the user's pointer after the compositor revoked an agent cursor: the window
+layer drops input for a revoked cursor, and when the compositor refuses a new cursor the action
+fails. When the user revokes an agent's cursor, its pointer actions answer `Stopped` until its
+next task.
 
 `type_secret {ref, name}` and `fill_login {username_ref, password_ref, username_name,
 password_name}` type stored secrets by name. `type_secret` types only into a secure (password)
@@ -64,8 +114,9 @@ takes typing requests only from the installed, root-owned computer-use daemon.
 
 ## What the compositor must allow
 
-crownpositor shows `crownos_window_control_v1`, `crownos_agent_cursor_v1` and the context protocol
-only to clients whose executable is listed in `~/.config/crownos/agents.ron` under
+crownpositor shows `crownos_window_control_v1`, `crownos_agent_cursor_v1`,
+`crownos_agent_workspace_v1` and the context protocol only to clients whose executable is listed
+in `~/.config/crownos/agents.ron` under
 `trusted_executables`. The defaults cover the installed paths, `/usr/bin/crownos-computer-use`
 among them. For a development build add the path of your `target/debug/crownos-computer-use`
 there; the compositor reloads the file live. Without the grant the daemon still runs on
@@ -73,7 +124,10 @@ there; the compositor reloads the file live. Without the grant the daemon still 
 placement, so only CrownUI apps and browser tabs can be read, and nothing can be moved.
 
 The daemon gives each agent its own cursor through `crownos_agent_cursor_v1` when the compositor
-offers it, and otherwise sends the input through `crownos_input_injector_v1` on the user's pointer.
+offers it. Only a compositor without agent cursors gets the input through
+`crownos_input_injector_v1` on the user's pointer. A compositor without
+`crownos_agent_workspace_v1` puts every agent on the one shared agent output
+(`WORKSPACE=headless`).
 
 ## The agent browser
 

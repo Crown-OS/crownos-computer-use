@@ -20,6 +20,10 @@ pub enum WaylandError {
     Capture(String),
     #[error("the compositor refused the agent cursor")]
     CursorRefused,
+    #[error("the compositor could not make the agent workspace")]
+    WorkspaceRefused,
+    #[error("the compositor did not answer in time")]
+    NoAnswer,
     #[error("cannot encode the picture: {0}")]
     Png(#[from] png::EncodingError),
 }

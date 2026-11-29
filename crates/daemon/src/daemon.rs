@@ -5,6 +5,7 @@ use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use crownos_computer_use_protocol::{ActOutcome, Screenshot, WindowInfo, WindowState};
 use crownos_config::system::{self, BrowserEngine};
@@ -17,20 +18,30 @@ use crownos_ui_sources::cdp::{Browser, Tab, default_profile_dir};
 use crownos_ui_sources::crownui::{CrownUiApps, CrownUiSource};
 use crownos_ui_sources::{ActResult, SourceError};
 use crownos_window_layer::util::keymap;
-use crownos_window_layer::{BTN_LEFT, BTN_RIGHT, Compositor, InputEvent, InputFrame};
+use crownos_window_layer::{BTN_LEFT, BTN_RIGHT, Capabilities, Compositor, InputEvent, InputFrame};
 
+use crate::agent_workspaces::SHARED_AGENT_WORKSPACE;
 use crate::agents::Agents;
 use crate::browser_choice::chosen_browser;
 use crate::resolve::{BROWSER_PREFIX, Route, route};
 use crate::typed_fields::{ReadAccess, TypedFields};
 use crate::util::browser_window::BrowserIdentity;
+use crate::workspace_state::Hold;
 
 pub(crate) const AUDIT: &str = "crownos::audit::computer_use";
+
+/// The cursor colour of an agent that names none, on a compositor that gives none.
+const DEFAULT_AGENT_COLOR: u32 = 0x24_83_ff;
+/// How long `open_url` waits for the new browser window to map.
+const NEW_WINDOW_WAIT: Duration = Duration::from_secs(3);
+const NEW_WINDOW_POLL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum DaemonError {
     #[error("say hello first")]
     NoHello,
+    #[error("{}", .0.message())]
+    Held(Hold),
     #[error("no window is called {0}")]
     NoSuchWindow(String),
     #[error("{0}")]
@@ -56,41 +67,66 @@ struct RunningBrowser {
 
 pub(crate) struct Daemon {
     pub(crate) compositor: Compositor,
+    pub(crate) capabilities: Capabilities,
     pub(crate) agents: Agents,
     pub(crate) snapshots: SnapshotStore,
     crownui: CrownUiApps,
     crownui_sources: HashMap<String, CrownUiSource>,
     atspi: Option<AtspiSource>,
     browser: Option<RunningBrowser>,
+    /// The compositor window that `open_url` made for each browser tab, by target id.
+    tab_windows: HashMap<String, String>,
     pub(crate) typed_fields: TypedFields,
 }
 
 impl Daemon {
-    pub(crate) fn new(compositor: Compositor) -> Self {
+    pub(crate) fn new(compositor: Compositor, capabilities: Capabilities) -> Self {
         Self {
             compositor,
+            capabilities,
             agents: Agents::default(),
             snapshots: SnapshotStore::default(),
             crownui: CrownUiApps::default(),
             crownui_sources: HashMap::new(),
             atspi: None,
             browser: None,
+            tab_windows: HashMap::new(),
             typed_fields: TypedFields::default(),
         }
     }
 
-    pub(crate) async fn hello(&mut self, peer: PeerId, name: String, color: u32) -> u32 {
-        let cursor = self.compositor.create_cursor(&name, color).ok();
-        tracing::info!(target: AUDIT, agent = %name, cursor = ?cursor, "agent connected");
-        self.agents.register(peer, name, cursor)
+    /// Registers the caller. The agent gets no workspace and no cursor until it needs them.
+    pub(crate) fn hello(&mut self, peer: PeerId, name: String, color: u32, agent_pid: u32) -> u32 {
+        tracing::info!(target: AUDIT, agent = %name, agent_pid, "agent connected");
+        let color = if color == 0 {
+            DEFAULT_AGENT_COLOR
+        } else {
+            color
+        };
+        self.agents.register(peer, name, color, agent_pid)
     }
 
+    /// Destroys the agent's cursor. The compositor keeps its workspace as finished.
     pub(crate) fn goodbye(&mut self, peer: PeerId) {
         if let Some(agent) = self.agents.remove(peer) {
-            if let Some(cursor) = agent.cursor {
+            if let Some(cursor) = agent.cursor.live() {
                 let _ = self.compositor.destroy_cursor(cursor);
             }
+            if let Some(workspace) = agent.workspace.id() {
+                let _ = self.compositor.destroy_agent_workspace(workspace);
+            }
             tracing::info!(target: AUDIT, agent = %agent.name, "agent disconnected");
+        }
+    }
+
+    pub(crate) fn forget_departed(&mut self, is_connected: impl Fn(PeerId) -> bool) {
+        let departed: Vec<PeerId> = self
+            .agents
+            .peers()
+            .filter(|&peer| !is_connected(peer))
+            .collect();
+        for peer in departed {
+            self.goodbye(peer);
         }
     }
 
@@ -169,7 +205,6 @@ impl Daemon {
         if !agent.limiter.allow() {
             return Ok(ActOutcome::RateLimited);
         }
-        let cursor = agent.cursor;
         let reference = match reference.parse::<crownos_ui_elements::ElementRef>() {
             Ok(reference) => reference,
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
@@ -188,6 +223,7 @@ impl Daemon {
         let element = element.clone();
         let identifier = snapshot.window.0.clone();
         tracing::info!(target: AUDIT, agent = %agent_name, window = %identifier, %reference, role = %element.role, name = %element.name, action = action.name(), "act");
+        self.acting_on(peer, &identifier);
         let window = self.window(&identifier).await?;
         let result = match self.perform(&window, &element, action).await {
             Ok(result) => result,
@@ -195,6 +231,10 @@ impl Daemon {
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
         if let ActResult::NeedsPointer { x, y } = result {
+            let cursor = match self.pointer_of(peer) {
+                Ok(cursor) => cursor,
+                Err(outcome) => return Ok(outcome),
+            };
             let frames = pointer_frames(&window, &element, action, x, y);
             for frame in frames {
                 self.compositor.inject(frame, cursor)?;
@@ -340,10 +380,90 @@ impl Daemon {
         Ok(&self.running_browser().await?.handle)
     }
 
-    pub(crate) async fn open_url(&mut self, url: &str) -> Result<WindowInfo, DaemonError> {
+    /// Opens the tab in a new browser window and moves that window to the caller's workspace.
+    pub(crate) async fn open_url(
+        &mut self,
+        peer: PeerId,
+        url: &str,
+    ) -> Result<WindowInfo, DaemonError> {
+        self.running_browser().await?;
+        let workspace = self.own_workspace_or_shared(peer)?;
+        let before = self.browser_toplevels()?;
         let browser = self.running_browser().await?;
-        let tab = browser.handle.open(url).await?;
-        Ok(tab_window(tab, browser.choice.app_id()))
+        let app_id = browser.choice.app_id();
+        let tab = browser.handle.open_in_new_window(url).await?;
+        tracing::info!(target: AUDIT, agent = %self.agents.name(peer), target = %tab.target_id, workspace = ?workspace, "open url");
+        if let Some(workspace) = workspace {
+            self.move_new_browser_windows(&before, &tab.target_id, &workspace)
+                .await?;
+        }
+        Ok(tab_window(tab, app_id))
+    }
+
+    /// The compositor windows of the agent browser.
+    fn browser_toplevels(&self) -> Result<Vec<String>, DaemonError> {
+        let Some(browser) = self.browser_identity() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .compositor
+            .windows()?
+            .into_iter()
+            .filter(|window| !window.browser_tab && window.pid == browser.pid)
+            .map(|window| window.identifier)
+            .collect())
+    }
+
+    /// Moves each agent browser window that is not in `before` to `workspace`. One of them is
+    /// the new window of the tab. The browser's first window can be another one, which is also
+    /// better out of the user's sight.
+    async fn move_new_browser_windows(
+        &mut self,
+        before: &[String],
+        target_id: &str,
+        workspace: &str,
+    ) -> Result<(), DaemonError> {
+        if !self.capabilities.window_control {
+            return Ok(());
+        }
+        let deadline = Instant::now() + NEW_WINDOW_WAIT;
+        let opened = loop {
+            let opened: Vec<String> = self
+                .browser_toplevels()?
+                .into_iter()
+                .filter(|window| !before.contains(window))
+                .collect();
+            if !opened.is_empty() || Instant::now() >= deadline {
+                break opened;
+            }
+            tokio::time::sleep(NEW_WINDOW_POLL).await;
+        };
+        for window in &opened {
+            self.compositor.move_to_workspace(window, workspace)?;
+        }
+        match opened.as_slice() {
+            [] => {
+                tracing::warn!(%target_id, "the new browser window did not map, so it stays where the browser put it")
+            }
+            [window] => {
+                self.tab_windows
+                    .insert(target_id.to_owned(), window.clone());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// The compositor window of `identifier`: the window itself, or for a browser tab the
+    /// window that `open_url` made for it.
+    pub(crate) fn toplevel_of<'identifier>(
+        &'identifier self,
+        identifier: &'identifier str,
+    ) -> Option<&'identifier str> {
+        match identifier.strip_prefix(BROWSER_PREFIX) {
+            Some(target_id) => self.tab_windows.get(target_id).map(String::as_str),
+            None => Some(identifier),
+        }
     }
 
     pub(crate) async fn screenshot(
@@ -375,7 +495,12 @@ impl Daemon {
         })
     }
 
-    pub(crate) async fn focus(&mut self, identifier: &str) -> Result<(), DaemonError> {
+    pub(crate) async fn focus(
+        &mut self,
+        peer: PeerId,
+        identifier: &str,
+    ) -> Result<(), DaemonError> {
+        self.acting_on(peer, identifier);
         if let Some(target) = identifier.strip_prefix(BROWSER_PREFIX) {
             let target = target.to_owned();
             self.browser()
@@ -388,11 +513,17 @@ impl Daemon {
         Ok(self.compositor.focus(identifier)?)
     }
 
-    pub(crate) async fn close(&mut self, identifier: &str) -> Result<(), DaemonError> {
+    pub(crate) async fn close(
+        &mut self,
+        peer: PeerId,
+        identifier: &str,
+    ) -> Result<(), DaemonError> {
+        self.acting_on(peer, identifier);
         if let Some(target) = identifier.strip_prefix(BROWSER_PREFIX) {
             let target = target.to_owned();
             self.browser().await?.close_tab(&target).await?;
             self.snapshots.forget(&WindowHandle(identifier.to_owned()));
+            self.tab_windows.remove(&target);
             return Ok(());
         }
         Ok(self.compositor.close(identifier)?)
@@ -404,21 +535,57 @@ impl Daemon {
         self.crownui_sources.remove(identifier);
     }
 
-    pub(crate) fn launch(&self, command: &[String], headless: bool) -> Result<u32, DaemonError> {
+    pub(crate) fn make_visible(&self, identifier: &str) -> Result<(), DaemonError> {
+        let window = self.toplevel_of(identifier).unwrap_or(identifier);
+        Ok(self.compositor.make_visible(window)?)
+    }
+
+    /// Moves the window to the caller's workspace, or to the shared agent output of an older
+    /// compositor.
+    pub(crate) fn make_hidden(
+        &mut self,
+        peer: PeerId,
+        identifier: &str,
+    ) -> Result<(), DaemonError> {
+        self.forget(identifier);
+        let workspace = self.own_workspace_or_shared(peer)?;
+        let window = self.toplevel_of(identifier).unwrap_or(identifier);
+        match workspace {
+            Some(workspace) => self.compositor.move_to_workspace(window, &workspace)?,
+            None => self.compositor.make_hidden(window)?,
+        }
+        Ok(())
+    }
+
+    /// Starts the program. With `headless` it opens on the caller's workspace.
+    pub(crate) fn launch(
+        &mut self,
+        peer: PeerId,
+        command: &[String],
+        headless: bool,
+    ) -> Result<u32, DaemonError> {
         let (program, arguments) = command
             .split_first()
             .ok_or_else(|| std::io::Error::other("an empty command"))?;
+        let workspace = if headless {
+            Some(
+                self.own_workspace_or_shared(peer)?
+                    .unwrap_or_else(|| SHARED_AGENT_WORKSPACE.to_owned()),
+            )
+        } else {
+            None
+        };
         let mut child = std::process::Command::new(program);
         child
             .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        if headless {
-            child.env("WORKSPACE", "headless");
+        if let Some(workspace) = &workspace {
+            child.env("WORKSPACE", workspace);
         }
         let child = child.spawn()?;
-        tracing::info!(target: AUDIT, %program, headless, pid = child.id(), "launched");
+        tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %program, workspace = ?workspace, pid = child.id(), "launched");
         Ok(child.id())
     }
 }

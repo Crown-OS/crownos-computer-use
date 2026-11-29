@@ -193,9 +193,14 @@ fn error_text(result: &CallToolResult) -> String {
 
 fn action_json(action: &Action) -> Value {
     match action {
+        Action::Click | Action::DoubleClick | Action::Hover | Action::Focus => {
+            json!({ "action": action.name() })
+        }
+        Action::TypeText { text } | Action::SetValue { value: text } => {
+            json!({ "action": "type_text", "text": text })
+        }
+        Action::PressKey { keybind } => json!({ "action": "press_key", "keybind": keybind }),
         Action::Scroll { dx, dy } => json!({ "action": "scroll", "delta": { "x": dx, "y": dy } }),
-        Action::SetValue { value } => json!({ "action": "type_text", "text": value }),
-        other => serde_json::to_value(other).unwrap_or(Value::Null),
     }
 }
 

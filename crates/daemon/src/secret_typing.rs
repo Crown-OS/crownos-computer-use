@@ -54,6 +54,7 @@ impl Daemon {
             return Ok(report(SecretTyping::NotSecure, None));
         }
         tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %reference, secret = %name, window = %field.window, "type secret");
+        self.acting_on(peer, &field.window);
         self.type_into_fields(&[&field], Typing::Secret(name)).await
     }
 
@@ -83,6 +84,7 @@ impl Daemon {
             return Ok(report(SecretTyping::NotSecure, None));
         }
         tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %username_reference, %password_reference, username = %username, password = %password, window = %username_field.window, "fill login");
+        self.acting_on(peer, &username_field.window);
         self.type_into_fields(
             &[&username_field, &password_field],
             Typing::Login { username, password },

@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use crownos_computer_use_protocol::{WindowInfo, WindowState};
-use crownos_protocols::agent_cursor::v1::client::crownos_agent_cursor_manager_v1::CrownosAgentCursorManagerV1;
+use crownos_protocols::agent_cursor::v1::client::crownos_agent_cursor_manager_v1::{
+    self, CrownosAgentCursorManagerV1,
+};
 use crownos_protocols::agent_cursor::v1::client::crownos_agent_cursor_v1::{
     self, CrownosAgentCursorV1,
 };
@@ -35,16 +37,22 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::ext_foreign_tople
 use wayland_protocols::ext::image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
 use wayland_protocols::ext::image_copy_capture::v1::client::ext_image_copy_capture_manager_v1::ExtImageCopyCaptureManagerV1;
 
+use crate::agent_workspace::RevokeReason;
 use crate::capture::Captures;
 use crate::error::WaylandError;
 use crate::input::{CursorId, InputEvent, InputFrame};
 use crate::outputs::Outputs;
+use crate::util::protocol_text::protocol_text;
 use crate::worker::WorkerState;
-use crate::{Capabilities, Command, Reply, WindowEvent};
+use crate::workspace_objects::WorkspaceObjects;
+use crate::{Capabilities, Command, CursorPlace, Reply, WindowEvent};
 
 /// Handles live until the daemon stops; no object is destroyed before then.
 const ANY_VERSION: std::ops::RangeInclusive<u32> = 1..=1;
 const SEAT_VERSION: std::ops::RangeInclusive<u32> = 1..=9;
+const WINDOW_CONTROL_VERSION: std::ops::RangeInclusive<u32> = 1..=2;
+const AGENT_CURSOR_VERSION: std::ops::RangeInclusive<u32> = 1..=2;
+const CURSOR_NAME_FALLBACK: &str = "Agent";
 
 /// One toplevel as the foreign toplevel list describes it.
 #[derive(Debug, Default)]
@@ -75,8 +83,9 @@ pub(crate) struct Layer {
     injector: Option<CrownosInputInjectorV1>,
     cursor_manager: Option<CrownosAgentCursorManagerV1>,
     cursors: HashMap<CursorId, CrownosAgentCursorV1>,
-    cursor_waiters: HashMap<ObjectId, (CursorId, Reply<Result<CursorId, WaylandError>>)>,
+    cursor_waiters: HashMap<CursorId, Reply<Result<CursorId, WaylandError>>>,
     next_cursor: u32,
+    pub(crate) workspaces: WorkspaceObjects,
     pub(crate) captures: Captures,
 }
 
@@ -87,7 +96,7 @@ impl Layer {
         events: UnboundedSender<WindowEvent>,
     ) -> Result<Self, WaylandError> {
         let control: Option<CrownosWindowControlManagerV1> =
-            globals.bind(queue, ANY_VERSION, ()).ok();
+            globals.bind(queue, WINDOW_CONTROL_VERSION, ()).ok();
         let list: Option<ExtForeignToplevelListV1> = globals.bind(queue, ANY_VERSION, ()).ok();
         if control.is_none() && list.is_none() {
             return Err(WaylandError::Missing("a window list"));
@@ -97,7 +106,7 @@ impl Layer {
             .ok()
             .zip(globals.bind::<WlSeat, _, _>(queue, SEAT_VERSION, ()).ok())
             .map(|(manager, seat)| manager.create_injector(&seat, queue, ()));
-        let cursor_manager = globals.bind(queue, ANY_VERSION, ()).ok();
+        let cursor_manager = globals.bind(queue, AGENT_CURSOR_VERSION, ()).ok();
         let shm: Option<WlShm> = globals.bind(queue, ANY_VERSION, ()).ok();
         let copy: Option<ExtImageCopyCaptureManagerV1> = globals.bind(queue, ANY_VERSION, ()).ok();
         let sources: Option<ExtForeignToplevelImageCaptureSourceManagerV1> =
@@ -121,6 +130,7 @@ impl Layer {
             cursors: HashMap::new(),
             cursor_waiters: HashMap::new(),
             next_cursor: 1,
+            workspaces: WorkspaceObjects::bind(globals, queue),
             captures,
         })
     }
@@ -130,6 +140,7 @@ impl Layer {
             window_control: self.control.is_some(),
             input: self.injector.is_some(),
             agent_cursor: self.cursor_manager.is_some(),
+            agent_workspace: self.workspaces.is_available(),
             capture: self.captures.is_available(),
         }
     }
@@ -176,33 +187,23 @@ impl Layer {
             .and_then(|(id, _)| self.toplevel_handles.get(id))
     }
 
+    /// Input for an agent cursor that the compositor revoked is dropped. It never goes to the
+    /// user's pointer.
     fn inject(&self, frame: &InputFrame, cursor: Option<CursorId>) {
-        if let Some(cursor) = cursor.and_then(|id| self.cursors.get(&id)) {
-            for event in &frame.events {
-                match event {
-                    InputEvent::PointerMotion { dx, dy } => cursor.pointer_motion(*dx, *dy),
-                    InputEvent::PointerTo { x, y, .. } => cursor.pointer_motion_absolute(*x, *y),
-                    InputEvent::Button { code, pressed } => {
-                        cursor.button(*code, cursor_button(*pressed));
-                    }
-                    InputEvent::Scroll { vertical, value } => cursor.axis(
-                        if *vertical {
-                            crownos_agent_cursor_v1::Axis::VerticalScroll
-                        } else {
-                            crownos_agent_cursor_v1::Axis::HorizontalScroll
-                        },
-                        *value,
-                    ),
-                    InputEvent::Key { code, pressed } => cursor.key(*code, cursor_key(*pressed)),
+        match cursor {
+            Some(id) => match self.cursors.get(&id) {
+                Some(cursor) => inject_through_cursor(cursor, frame),
+                None => {
+                    tracing::warn!(cursor = ?id, "the agent cursor is revoked, so its input is dropped")
                 }
-            }
-            cursor.frame(frame.time_ms);
-            return;
+            },
+            None => self.inject_through_injector(frame),
         }
+    }
+
+    fn inject_through_injector(&self, frame: &InputFrame) {
         let Some(injector) = &self.injector else {
-            tracing::warn!(
-                "no input path: the compositor offers neither agent cursors nor an injector"
-            );
+            tracing::warn!("no input path: the compositor offers no input injector");
             return;
         };
         for event in &frame.events {
@@ -233,10 +234,11 @@ impl Layer {
         injector.frame((micros >> 32) as u32, micros as u32);
     }
 
+    /// A cursor in the agent workspace when the compositor knows `create_cursor_in`, else a
+    /// cursor on the shared agent output.
     fn create_cursor(
         &mut self,
-        name: String,
-        color: u32,
+        place: CursorPlace,
         reply: Reply<Result<CursorId, WaylandError>>,
         queue: &QueueHandle<Self>,
     ) {
@@ -246,14 +248,44 @@ impl Layer {
         };
         let id = CursorId(self.next_cursor);
         self.next_cursor += 1;
-        let cursor = manager.create_cursor(name, color, queue, ());
-        self.cursor_waiters.insert(cursor.id(), (id, reply));
+        let knows_workspaces =
+            manager.version() >= crownos_agent_cursor_manager_v1::REQ_CREATE_CURSOR_IN_SINCE;
+        let cursor = match place {
+            CursorPlace::InWorkspace { workspace, .. } if knows_workspaces => {
+                manager.create_cursor_in(workspace, queue, id)
+            }
+            CursorPlace::InWorkspace { name, color, .. } | CursorPlace::Shared { name, color } => {
+                let name = protocol_text(&name, CURSOR_NAME_FALLBACK).into_owned();
+                manager.create_cursor(name, color, queue, id)
+            }
+        };
+        self.cursor_waiters.insert(id, reply);
         self.cursors.insert(id, cursor);
     }
 
-    fn emit(&self, event: WindowEvent) {
+    pub(crate) fn emit(&self, event: WindowEvent) {
         let _ = self.events.send(event);
     }
+}
+
+fn inject_through_cursor(cursor: &CrownosAgentCursorV1, frame: &InputFrame) {
+    for event in &frame.events {
+        match event {
+            InputEvent::PointerMotion { dx, dy } => cursor.pointer_motion(*dx, *dy),
+            InputEvent::PointerTo { x, y, .. } => cursor.pointer_motion_absolute(*x, *y),
+            InputEvent::Button { code, pressed } => cursor.button(*code, cursor_button(*pressed)),
+            InputEvent::Scroll { vertical, value } => cursor.axis(
+                if *vertical {
+                    crownos_agent_cursor_v1::Axis::VerticalScroll
+                } else {
+                    crownos_agent_cursor_v1::Axis::HorizontalScroll
+                },
+                *value,
+            ),
+            InputEvent::Key { code, pressed } => cursor.key(*code, cursor_key(*pressed)),
+        }
+    }
+    cursor.frame(frame.time_ms);
 }
 
 const fn cursor_button(pressed: bool) -> crownos_agent_cursor_v1::ButtonState {
@@ -342,14 +374,20 @@ impl WorkerState for Layer {
                 }
             },
             Command::Inject(frame, cursor) => self.inject(&frame, cursor),
-            Command::CreateCursor(name, color, reply) => {
-                self.create_cursor(name, color, reply, queue);
-            }
+            Command::CreateCursor(place, reply) => self.create_cursor(place, reply, queue),
             Command::DestroyCursor(id) => {
+                self.cursor_waiters.remove(&id);
                 if let Some(cursor) = self.cursors.remove(&id) {
                     cursor.destroy();
                 }
             }
+            Command::CreateAgentWorkspace(request, reply) => {
+                self.workspaces.create(&request, reply, queue);
+            }
+            Command::SetTask(workspace, task) => self.workspaces.set_task(workspace, &task),
+            Command::ActingOn(workspace, window) => self.workspaces.acting_on(workspace, window),
+            Command::FinishTask(workspace) => self.workspaces.finish(workspace),
+            Command::DestroyAgentWorkspace(workspace) => self.workspaces.destroy(workspace),
             Command::Screenshot(identifier, reply) => {
                 let handle = self.toplevel_handle(&identifier).cloned();
                 match handle {
@@ -581,29 +619,48 @@ impl Dispatch<CrownosWindowV1, ()> for Layer {
     }
 }
 
-impl Dispatch<CrownosAgentCursorV1, ()> for Layer {
+impl Dispatch<CrownosAgentCursorV1, CursorId> for Layer {
     fn event(
         state: &mut Self,
         cursor: &CrownosAgentCursorV1,
         event: crownos_agent_cursor_v1::Event,
-        _data: &(),
+        id: &CursorId,
         _connection: &Connection,
         _queue: &QueueHandle<Self>,
     ) {
         match event {
             crownos_agent_cursor_v1::Event::Created { .. } => {
-                if let Some((id, reply)) = state.cursor_waiters.remove(&cursor.id()) {
-                    let _ = reply.send(Ok(id));
+                if let Some(reply) = state.cursor_waiters.remove(id) {
+                    let _ = reply.send(Ok(*id));
                 }
             }
-            crownos_agent_cursor_v1::Event::Revoked { .. } => {
-                if let Some((_, reply)) = state.cursor_waiters.remove(&cursor.id()) {
-                    let _ = reply.send(Err(WaylandError::CursorRefused));
+            crownos_agent_cursor_v1::Event::Revoked { reason } => {
+                state.cursors.remove(id);
+                cursor.destroy();
+                match state.cursor_waiters.remove(id) {
+                    Some(reply) => {
+                        let _ = reply.send(Err(WaylandError::CursorRefused));
+                    }
+                    None => state.emit(WindowEvent::CursorRevoked {
+                        cursor: *id,
+                        reason: revoke_reason(reason),
+                    }),
                 }
-                state.cursors.retain(|_, held| held.id() != cursor.id());
             }
             _ => {}
         }
+    }
+}
+
+const fn revoke_reason(reason: WEnum<crownos_agent_cursor_v1::RevokeReason>) -> RevokeReason {
+    match reason {
+        WEnum::Value(crownos_agent_cursor_v1::RevokeReason::User) => RevokeReason::User,
+        WEnum::Value(crownos_agent_cursor_v1::RevokeReason::AllAgents) => RevokeReason::AllAgents,
+        WEnum::Value(crownos_agent_cursor_v1::RevokeReason::Locked) => RevokeReason::Locked,
+        WEnum::Value(crownos_agent_cursor_v1::RevokeReason::Refused) => RevokeReason::Refused,
+        WEnum::Value(crownos_agent_cursor_v1::RevokeReason::Paused) => RevokeReason::Paused,
+        WEnum::Value(other) => RevokeReason::Unknown(other as u32),
+        WEnum::Unknown(value) => RevokeReason::Unknown(value),
     }
 }
 

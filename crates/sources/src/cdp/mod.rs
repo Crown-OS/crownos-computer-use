@@ -74,9 +74,24 @@ impl Browser {
     ///
     /// Fails when the browser refuses the URL.
     pub async fn open(&self, url: &str) -> Result<Tab, SourceError> {
+        self.create_target(url, json!({ "url": url })).await
+    }
+
+    /// Opens `url` in a new tab of a new browser window, so that the window can go where the
+    /// tab's agent works.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the browser refuses the URL.
+    pub async fn open_in_new_window(&self, url: &str) -> Result<Tab, SourceError> {
+        self.create_target(url, json!({ "url": url, "newWindow": true }))
+            .await
+    }
+
+    async fn create_target(&self, url: &str, params: Value) -> Result<Tab, SourceError> {
         let created = self
             .client()
-            .send("Target.createTarget", json!({ "url": url }), None)
+            .send("Target.createTarget", params, None)
             .await?;
         let target_id = created["targetId"]
             .as_str()

@@ -1,60 +1,87 @@
 //! The crownos-ipc service: every request runs on the daemon with the caller's identity.
 
+use std::cell::RefCell;
 use std::os::fd::OwnedFd;
-use std::task::Poll;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use crownos_computer_use_protocol::computer_use::{self, Handler};
-use crownos_computer_use_protocol::{ActOutcome, Screenshot, WindowInfo};
+use crownos_computer_use_protocol::{ActOutcome, PauseState, Screenshot, WindowInfo};
 use crownos_ipc::adapter::tokio::serve_with_outbox;
 use crownos_ipc::{PeerId, RemoteError, Server, ServiceBuilder};
 use crownos_ui_elements::{Action, Element, Query, Snapshot};
 use crownos_window_layer::{Compositor, WindowEvent};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::Notify;
 
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, DaemonError};
+use crate::outbox::{Outbox, Outgoing};
 
 pub(crate) async fn run() -> Result<()> {
-    let (compositor, events) = Compositor::connect().context("connecting to the compositor")?;
+    let (compositor, window_events) =
+        Compositor::connect().context("connecting to the compositor")?;
     let capabilities = compositor.capabilities()?;
     tracing::info!(?capabilities, "connected to the compositor");
-    let mut daemon = Daemon::new(compositor);
+    let daemon = RefCell::new(Daemon::new(compositor, capabilities));
     let mut server = ServiceBuilder::new(computer_use::SERVICE)
         .build()
         .context("binding the daemon socket")?;
     let handle = Handle::current();
-    let mut events = events;
+    let mut outbox = Outbox::new(window_events);
+    let compositor_lost = Notify::new();
     tokio::select! {
         served = serve_with_outbox(
             &mut server,
             |server, peer, message| {
-                dispatch(&handle, &mut daemon, server, peer, message)
+                dispatch(&handle, &mut daemon.borrow_mut(), server, peer, message)
             },
-            |cx| poll_event(&mut events, cx),
-            emit,
+            |context| outbox.poll(context),
+            |server, outgoing| match outgoing {
+                Outgoing::Window(event) => emit(server, &mut daemon.borrow_mut(), event),
+                Outgoing::CheckDepartures => forget_departed(&mut daemon.borrow_mut(), server),
+                Outgoing::CompositorLost => compositor_lost.notify_one(),
+            },
         ) => served.context("serving"),
+        () = compositor_lost.notified() => {
+            bail!("the compositor connection is lost, so the daemon stops to be started again")
+        }
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
 
-fn poll_event(
-    events: &mut UnboundedReceiver<WindowEvent>,
-    cx: &mut std::task::Context<'_>,
-) -> Poll<Option<WindowEvent>> {
-    events.poll_recv(cx)
-}
-
-fn emit(server: &mut Server, event: WindowEvent) {
+/// Broadcasts window events. What the user does to agent workspaces and cursors goes to the
+/// daemon only.
+fn emit(server: &mut Server, daemon: &mut Daemon, event: WindowEvent) {
     let sent = match event {
         WindowEvent::Opened(window) => server.emit(&computer_use::WindowOpened { window }),
         WindowEvent::Changed(window) => server.emit(&computer_use::WindowOpened { window }),
         WindowEvent::Closed(identifier) => server.emit(&computer_use::WindowClosed { identifier }),
         WindowEvent::Focus(identifier) => server.emit(&computer_use::FocusChanged { identifier }),
+        WindowEvent::AgentWorkspace { workspace, change } => {
+            daemon.on_workspace_change(workspace, change);
+            Ok(())
+        }
+        WindowEvent::CursorRevoked { cursor, reason } => {
+            daemon.on_cursor_revoked(cursor, reason);
+            Ok(())
+        }
     };
     if let Err(error) = sent {
         tracing::debug!(%error, "cannot broadcast a window event");
     }
+}
+
+impl From<DaemonError> for RemoteError {
+    fn from(error: DaemonError) -> Self {
+        match error {
+            DaemonError::Held(hold) => hold.remote_error(),
+            other => Self::handler(other.to_string()),
+        }
+    }
+}
+
+/// Destroys the cursor of each agent whose connection the server closed.
+fn forget_departed(daemon: &mut Daemon, server: &Server) {
+    daemon.forget_departed(|peer| server.peer_fd(peer).is_some());
 }
 
 fn dispatch(
@@ -64,15 +91,13 @@ fn dispatch(
     peer: PeerId,
     message: crownos_ipc::Message,
 ) -> Result<bool, crownos_ipc::Error> {
+    forget_departed(daemon, server);
     let mut requests = Requests {
         handle,
         daemon,
         peer,
     };
     computer_use::dispatch(&mut requests, server, peer, message)?;
-    if server.peer_fd(peer).is_none() {
-        daemon.goodbye(peer);
-    }
     Ok(true)
 }
 
@@ -82,21 +107,47 @@ struct Requests<'a> {
     peer: PeerId,
 }
 
-impl Handler for Requests<'_> {
-    fn hello(&mut self, agent: String, color: u32) -> Result<u32, RemoteError> {
+impl Requests<'_> {
+    /// Runs one async daemon request to its end on this thread.
+    fn block_on<T>(
+        &mut self,
+        request: impl AsyncFnOnce(&mut Daemon, PeerId) -> Result<T, DaemonError>,
+    ) -> Result<T, RemoteError> {
         let peer = self.peer;
         let daemon = &mut *self.daemon;
         let handle = self.handle;
         Ok(tokio::task::block_in_place(|| {
-            handle.block_on(daemon.hello(peer, agent, color))
-        }))
+            handle.block_on(request(daemon, peer))
+        })?)
+    }
+
+    /// Fails while the user holds the caller: nothing is done, and the error says why.
+    fn check_hold(&self) -> Result<(), RemoteError> {
+        Ok(self.daemon.check_hold(self.peer)?)
+    }
+}
+
+/// Requests that act on the desktop or read windows wait while the user holds the agent.
+/// `list_windows`, `agent_workspace`, `end_task` and `pause_state` do not.
+impl Handler for Requests<'_> {
+    fn hello(&mut self, agent: String, color: u32, agent_pid: u32) -> Result<u32, RemoteError> {
+        Ok(self.daemon.hello(self.peer, agent, color, agent_pid))
+    }
+
+    fn begin_task(&mut self, title: String) -> Result<String, RemoteError> {
+        Ok(self.daemon.begin_task(self.peer, title)?)
+    }
+
+    fn end_task(&mut self) -> Result<(), RemoteError> {
+        Ok(self.daemon.end_task(self.peer)?)
+    }
+
+    fn pause_state(&mut self, agent_pid: u32) -> Result<PauseState, RemoteError> {
+        Ok(self.daemon.pause_state(agent_pid))
     }
 
     fn list_windows(&mut self) -> Result<Vec<WindowInfo>, RemoteError> {
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.list_windows()))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.block_on(async |daemon, _| daemon.list_windows().await)
     }
 
     fn snapshot(
@@ -104,10 +155,8 @@ impl Handler for Requests<'_> {
         window: String,
         interactive_only: bool,
     ) -> Result<Snapshot, RemoteError> {
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.snapshot(&window, interactive_only)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        self.block_on(async |daemon, _| daemon.snapshot(&window, interactive_only).await)
     }
 
     fn find(
@@ -117,25 +166,22 @@ impl Handler for Requests<'_> {
         name: Option<String>,
         text: Option<String>,
     ) -> Result<Vec<Element>, RemoteError> {
-        self.daemon
-            .find(&window, &Query { role, name, text })
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        Ok(self.daemon.find(&window, &Query { role, name, text })?)
     }
 
     fn act(&mut self, reference: String, action: Action) -> Result<ActOutcome, RemoteError> {
-        let peer = self.peer;
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.act(peer, &reference, &action)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        if let Some(hold) = self.daemon.hold(self.peer) {
+            return Ok(hold.outcome());
+        }
+        self.block_on(async |daemon, peer| daemon.act(peer, &reference, &action).await)
     }
 
     fn type_secret(&mut self, reference: String, name: String) -> Result<ActOutcome, RemoteError> {
-        let peer = self.peer;
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.type_secret(peer, &reference, &name)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        if let Some(hold) = self.daemon.hold(self.peer) {
+            return Ok(hold.outcome());
+        }
+        self.block_on(async |daemon, peer| daemon.type_secret(peer, &reference, &name).await)
     }
 
     fn fill_login(
@@ -145,74 +191,58 @@ impl Handler for Requests<'_> {
         username_name: String,
         password_name: String,
     ) -> Result<ActOutcome, RemoteError> {
-        let peer = self.peer;
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| {
-            handle.block_on(daemon.fill_login(
-                peer,
-                &username_reference,
-                &password_reference,
-                &username_name,
-                &password_name,
-            ))
+        if let Some(hold) = self.daemon.hold(self.peer) {
+            return Ok(hold.outcome());
+        }
+        self.block_on(async |daemon, peer| {
+            daemon
+                .fill_login(
+                    peer,
+                    &username_reference,
+                    &password_reference,
+                    &username_name,
+                    &password_name,
+                )
+                .await
         })
-        .map_err(|error| RemoteError::handler(error.to_string()))
     }
 
     fn screenshot(&mut self, window: String, sink: OwnedFd) -> Result<Screenshot, RemoteError> {
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.screenshot(&window, sink)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        self.block_on(async |daemon, _| daemon.screenshot(&window, sink).await)
     }
 
     fn focus(&mut self, window: String) -> Result<(), RemoteError> {
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.focus(&window)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        self.block_on(async |daemon, peer| daemon.focus(peer, &window).await)
     }
 
     fn close(&mut self, window: String) -> Result<(), RemoteError> {
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.close(&window)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        self.block_on(async |daemon, peer| daemon.close(peer, &window).await)
     }
 
     fn make_visible(&mut self, window: String) -> Result<(), RemoteError> {
-        self.daemon
-            .compositor
-            .make_visible(&window)
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        Ok(self.daemon.make_visible(&window)?)
     }
 
     fn make_hidden(&mut self, window: String) -> Result<(), RemoteError> {
-        self.daemon.forget(&window);
-        self.daemon
-            .compositor
-            .make_hidden(&window)
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        Ok(self.daemon.make_hidden(self.peer, &window)?)
     }
 
     fn launch(&mut self, command: Vec<String>, headless: bool) -> Result<u32, RemoteError> {
-        self.daemon
-            .launch(&command, headless)
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        Ok(self.daemon.launch(self.peer, &command, headless)?)
     }
 
     fn agent_workspace(&mut self) -> Result<String, RemoteError> {
-        self.daemon
-            .compositor
-            .agent_workspace()
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        Ok(self.daemon.agent_workspace(self.peer)?)
     }
 
     fn open_url(&mut self, url: String) -> Result<WindowInfo, RemoteError> {
-        let daemon = &mut *self.daemon;
-        let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.open_url(&url)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        self.check_hold()?;
+        self.block_on(async |daemon, peer| daemon.open_url(peer, &url).await)
     }
 }

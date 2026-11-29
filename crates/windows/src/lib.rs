@@ -1,11 +1,14 @@
 //! The compositor from the daemon's side: one Wayland connection on its own thread.
 //!
 //! With `crownos_window_control_v1` the list carries process, placement and state and the daemon
-//! can move windows about; without it `ext_foreign_toplevel_list_v1` still names them. Input goes
-//! through an agent's own `crownos_agent_cursor_v1` when the compositor offers one, else through
-//! `crownos_input_injector_v1` and the user's pointer. Screenshots come from
-//! `ext_image_copy_capture_v1` into shared memory and leave as PNG.
+//! can move windows about; without it `ext_foreign_toplevel_list_v1` still names them. Each agent
+//! gets a workspace of its own through `crownos_agent_workspace_v1`. Input goes through an
+//! agent's own `crownos_agent_cursor_v1` when the compositor offers one, else through
+//! `crownos_input_injector_v1` and the user's pointer. Input for a revoked agent cursor is
+//! dropped. Screenshots come from `ext_image_copy_capture_v1` into shared memory and leave as
+//! PNG.
 
+mod agent_workspace;
 mod capture;
 mod error;
 mod input;
@@ -13,17 +16,24 @@ mod layer;
 mod outputs;
 pub mod util;
 mod worker;
+mod workspace_objects;
 
 use std::sync::mpsc;
+use std::time::Duration;
 
 use crownos_computer_use_protocol::WindowInfo;
 use tokio::sync::mpsc::UnboundedReceiver;
 
+pub use agent_workspace::{AgentWorkspace, AgentWorkspaceId, RevokeReason, WorkspaceChange};
 pub use error::WaylandError;
 pub use input::{BTN_LEFT, BTN_RIGHT, CursorId, InputEvent, InputFrame};
 
 use layer::Layer;
 use worker::WorkerHandle;
+use workspace_objects::WorkspaceRequest;
+
+/// How long the daemon waits for the compositor to make a workspace or a cursor.
+const CREATE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the compositor offered on connect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -31,6 +41,7 @@ pub struct Capabilities {
     pub window_control: bool,
     pub input: bool,
     pub agent_cursor: bool,
+    pub agent_workspace: bool,
     pub capture: bool,
 }
 
@@ -41,6 +52,16 @@ pub enum WindowEvent {
     Changed(WindowInfo),
     Closed(String),
     Focus(Option<String>),
+    /// The user paused, resumed, stopped or closed an agent workspace.
+    AgentWorkspace {
+        workspace: AgentWorkspaceId,
+        change: WorkspaceChange,
+    },
+    /// The compositor took an agent cursor away. Its input is dropped from now on.
+    CursorRevoked {
+        cursor: CursorId,
+        reason: RevokeReason,
+    },
 }
 
 /// A decoded picture of a window.
@@ -64,9 +85,31 @@ pub(crate) enum Command {
     SetRectangle(String, (i32, i32, i32, i32)),
     AgentWorkspace(Reply<String>),
     Inject(InputFrame, Option<CursorId>),
-    CreateCursor(String, u32, Reply<Result<CursorId, WaylandError>>),
+    CreateCursor(CursorPlace, Reply<Result<CursorId, WaylandError>>),
     DestroyCursor(CursorId),
+    CreateAgentWorkspace(
+        WorkspaceRequest,
+        Reply<Result<AgentWorkspace, WaylandError>>,
+    ),
+    SetTask(AgentWorkspaceId, String),
+    ActingOn(AgentWorkspaceId, String),
+    FinishTask(AgentWorkspaceId),
+    DestroyAgentWorkspace(AgentWorkspaceId),
     Screenshot(String, Reply<Result<Picture, WaylandError>>),
+}
+
+/// Where a new agent cursor works.
+#[derive(Debug)]
+pub(crate) enum CursorPlace {
+    /// On the shared agent output, named and coloured by the daemon.
+    Shared { name: String, color: u32 },
+    /// In one agent workspace. `name` and `color` are used when the compositor is too old to
+    /// know agent workspaces for cursors.
+    InWorkspace {
+        workspace: String,
+        name: String,
+        color: u32,
+    },
 }
 
 pub(crate) type Reply<T> = mpsc::SyncSender<T>;
@@ -100,6 +143,21 @@ impl Compositor {
         let (reply, answer) = mpsc::sync_channel(1);
         self.worker.send(make(reply))?;
         answer.recv().map_err(|_| WaylandError::ThreadGone)
+    }
+
+    /// As `ask`, for an answer that the compositor gives, which can never come.
+    fn ask_compositor<T>(
+        &self,
+        make: impl FnOnce(Reply<Result<T, WaylandError>>) -> Command,
+    ) -> Result<T, WaylandError> {
+        let (reply, answer) = mpsc::sync_channel(1);
+        self.worker.send(make(reply))?;
+        answer
+            .recv_timeout(CREATE_TIMEOUT)
+            .map_err(|error| match error {
+                mpsc::RecvTimeoutError::Timeout => WaylandError::NoAnswer,
+                mpsc::RecvTimeoutError::Disconnected => WaylandError::ThreadGone,
+            })?
     }
 
     /// # Errors
@@ -185,13 +243,99 @@ impl Compositor {
         self.worker.send(Command::Inject(frame, cursor))
     }
 
-    /// A cursor of the agent's own, when the compositor offers them.
+    /// A cursor of the agent's own on the shared agent output, when the compositor offers them.
     ///
     /// # Errors
     ///
     /// Fails without the protocol or when the compositor refuses.
     pub fn create_cursor(&self, name: &str, color: u32) -> Result<CursorId, WaylandError> {
-        self.ask(|reply| Command::CreateCursor(name.to_owned(), color, reply))?
+        let place = CursorPlace::Shared {
+            name: name.to_owned(),
+            color,
+        };
+        self.ask_compositor(|reply| Command::CreateCursor(place, reply))
+    }
+
+    /// A cursor of the agent's own that works only in the agent workspace `workspace`. A
+    /// compositor without agent workspaces for cursors makes it on the shared agent output with
+    /// `name` and `color`.
+    ///
+    /// # Errors
+    ///
+    /// Fails without the protocol or when the compositor refuses.
+    pub fn create_cursor_in(
+        &self,
+        workspace: &str,
+        name: &str,
+        color: u32,
+    ) -> Result<CursorId, WaylandError> {
+        let place = CursorPlace::InWorkspace {
+            workspace: workspace.to_owned(),
+            name: name.to_owned(),
+            color,
+        };
+        self.ask_compositor(|reply| Command::CreateCursor(place, reply))
+    }
+
+    /// A workspace of the agent's own, tagged with `task`. `pid` is the agent's process, 0 if
+    /// unknown. A text that the protocol does not allow is made safe first.
+    ///
+    /// # Errors
+    ///
+    /// Fails without the protocol, or when the compositor cannot make the workspace.
+    pub fn create_agent_workspace(
+        &self,
+        agent: &str,
+        task: &str,
+        pid: u32,
+    ) -> Result<AgentWorkspace, WaylandError> {
+        let request = WorkspaceRequest {
+            agent: agent.to_owned(),
+            task: task.to_owned(),
+            pid,
+        };
+        self.ask_compositor(|reply| Command::CreateAgentWorkspace(request, reply))
+    }
+
+    /// # Errors
+    ///
+    /// Fails once the connection is gone.
+    pub fn set_task(&self, workspace: AgentWorkspaceId, task: &str) -> Result<(), WaylandError> {
+        self.worker
+            .send(Command::SetTask(workspace, task.to_owned()))
+    }
+
+    /// Tells the compositor that the agent of `workspace` acts on the window `identifier`, so
+    /// that the screen that shows it glows.
+    ///
+    /// # Errors
+    ///
+    /// Fails once the connection is gone.
+    pub fn acting_on(
+        &self,
+        workspace: AgentWorkspaceId,
+        identifier: &str,
+    ) -> Result<(), WaylandError> {
+        self.worker
+            .send(Command::ActingOn(workspace, identifier.to_owned()))
+    }
+
+    /// The agent completed its task. The workspace stays with its windows.
+    ///
+    /// # Errors
+    ///
+    /// Fails once the connection is gone.
+    pub fn finish_task(&self, workspace: AgentWorkspaceId) -> Result<(), WaylandError> {
+        self.worker.send(Command::FinishTask(workspace))
+    }
+
+    /// The agent left. The compositor keeps the workspace as finished.
+    ///
+    /// # Errors
+    ///
+    /// Fails once the connection is gone.
+    pub fn destroy_agent_workspace(&self, workspace: AgentWorkspaceId) -> Result<(), WaylandError> {
+        self.worker.send(Command::DestroyAgentWorkspace(workspace))
     }
 
     /// # Errors

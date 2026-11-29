@@ -2,8 +2,12 @@ use serde::{Deserialize, Serialize};
 
 /// What an agent can do to an element. The names follow Testing Library and Playwright, as
 /// CrownUI's own `ui_act` does.
+///
+/// The enum is tagged from outside, because postcard on the daemon socket cannot read an
+/// internally tagged enum. The MCP server reads the `{"action": ...}` form of the tool
+/// arguments into this type.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "action", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 pub enum Action {
     Click,
     DoubleClick,

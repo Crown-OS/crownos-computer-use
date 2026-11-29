@@ -1,8 +1,10 @@
+use std::io::ErrorKind;
 use std::os::fd::OwnedFd;
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
+use wayland_client::backend::WaylandError as BackendError;
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::WlRegistry;
 use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle};
@@ -123,16 +125,21 @@ fn wait<S: WorkerState>(
     state: &mut S,
     wake: &OwnedFd,
 ) -> Result<(), WaylandError> {
-    queue.flush()?;
+    would_block(queue.flush())?;
     queue.dispatch_pending(state)?;
-    queue.flush()?;
+    let output_waits = would_block(queue.flush())?;
     let Some(guard) = queue.prepare_read() else {
         return Ok(());
+    };
+    let wayland_interest = if output_waits {
+        PollFlags::IN | PollFlags::OUT
+    } else {
+        PollFlags::IN
     };
     let (wayland_ready, woken) = {
         let wayland_fd = guard.connection_fd();
         let mut fds = [
-            PollFd::new(&wayland_fd, PollFlags::IN),
+            PollFd::new(&wayland_fd, wayland_interest),
             PollFd::new(wake, PollFlags::IN),
         ];
         match poll(&mut fds, None) {
@@ -146,10 +153,20 @@ fn wait<S: WorkerState>(
         let _ = rustix::io::read(wake, &mut [0_u8; 8]);
     }
     if wayland_ready {
-        guard.read()?;
+        would_block(guard.read())?;
     } else {
         drop(guard);
     }
     queue.dispatch_pending(state)?;
     Ok(())
+}
+
+/// Tells if the socket was not ready. The backend keeps the unsent or partly read data, and the
+/// next round of the loop tries again. Each other error stops the connection.
+fn would_block<T>(result: Result<T, BackendError>) -> Result<bool, WaylandError> {
+    match result {
+        Ok(_) => Ok(false),
+        Err(BackendError::Io(error)) if error.kind() == ErrorKind::WouldBlock => Ok(true),
+        Err(error) => Err(error.into()),
+    }
 }

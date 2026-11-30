@@ -21,6 +21,8 @@ use crownos_window_layer::{BTN_LEFT, BTN_RIGHT, Compositor, InputEvent, InputFra
 
 use crate::agents::Agents;
 use crate::browser_choice::chosen_browser;
+use crate::callers::Callers;
+use crate::redaction::{Redaction, RedactionError};
 use crate::resolve::{BROWSER_PREFIX, Route, route};
 use crate::typed_fields::{ReadAccess, TypedFields};
 use crate::util::browser_window::BrowserIdentity;
@@ -47,6 +49,8 @@ pub(crate) enum DaemonError {
         "{0} shows a field that a secret was typed into; it can be read again after the page navigates or the field is gone"
     )]
     Sensitive(String),
+    #[error(transparent)]
+    Redaction(#[from] RedactionError),
 }
 
 struct RunningBrowser {
@@ -63,6 +67,8 @@ pub(crate) struct Daemon {
     atspi: Option<AtspiSource>,
     browser: Option<RunningBrowser>,
     pub(crate) typed_fields: TypedFields,
+    pub(crate) callers: Callers,
+    redaction: Redaction,
 }
 
 impl Daemon {
@@ -76,6 +82,8 @@ impl Daemon {
             atspi: None,
             browser: None,
             typed_fields: TypedFields::default(),
+            callers: Callers::default(),
+            redaction: Redaction::default(),
         }
     }
 
@@ -110,6 +118,18 @@ impl Daemon {
         Ok(windows)
     }
 
+    /// The windows as `redacted` callers see them: secrets in titles replaced.
+    pub(crate) async fn windows_for(
+        &mut self,
+        redacted: bool,
+    ) -> Result<Vec<WindowInfo>, DaemonError> {
+        let mut windows = self.list_windows().await?;
+        if redacted {
+            self.redaction.titles(&mut windows)?;
+        }
+        Ok(windows)
+    }
+
     pub(crate) async fn window(&mut self, identifier: &str) -> Result<WindowInfo, DaemonError> {
         self.list_windows()
             .await?
@@ -122,38 +142,52 @@ impl Daemon {
         &mut self,
         identifier: &str,
         interactive_only: bool,
+        redacted: bool,
     ) -> Result<Snapshot, DaemonError> {
         self.refresh_typed_fields().await;
         if self.typed_fields.element_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
         }
         let window = self.window(identifier).await?;
+        if redacted {
+            Redaction::check_window(&window)?;
+        }
         let (source, mut elements) = self.elements_of(&window).await?;
         self.typed_fields.hide_values(identifier, &mut elements);
         let snapshot = self
             .snapshots
             .take(WindowHandle(identifier.to_owned()), source, elements);
-        Ok(if interactive_only {
+        let mut snapshot = if interactive_only {
             snapshot.interactive()
         } else {
             snapshot.clone()
-        })
+        };
+        if redacted {
+            self.redaction.elements(&mut snapshot.elements)?;
+        }
+        Ok(snapshot)
     }
 
     /// Searches the stored snapshot, whose typed fields are already hidden.
+    /// `redacted` callers get the found elements with their secrets replaced.
     pub(crate) fn find(
-        &self,
+        &mut self,
         identifier: &str,
         query: &Query,
+        redacted: bool,
     ) -> Result<Vec<Element>, DaemonError> {
         if self.typed_fields.element_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
         }
-        Ok(self
+        let mut found: Vec<Element> = self
             .snapshots
             .current(&WindowHandle(identifier.to_owned()))
             .map(|snapshot| snapshot.find(query).into_iter().cloned().collect())
-            .unwrap_or_default())
+            .unwrap_or_default();
+        if redacted {
+            self.redaction.elements(&mut found)?;
+        }
+        Ok(found)
     }
 
     pub(crate) async fn act(
@@ -350,19 +384,33 @@ impl Daemon {
         &mut self,
         identifier: &str,
         sink: OwnedFd,
+        redacted: bool,
     ) -> Result<Screenshot, DaemonError> {
         self.refresh_typed_fields().await;
         if self.typed_fields.picture_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
         }
+        let checked = if redacted {
+            let window = self.window(identifier).await?;
+            let (_, elements) = self.elements_of(&window).await?;
+            Some((window, elements))
+        } else {
+            None
+        };
         let (png, width, height) = match identifier.strip_prefix(BROWSER_PREFIX) {
             Some(target) => {
+                if let Some((window, elements)) = checked {
+                    self.redaction.browser_picture(&window, elements)?;
+                }
                 let png = self.browser().await?.screenshot(target).await?;
                 let (width, height) = png_size(&png);
                 (png, width, height)
             }
             None => {
-                let picture = self.compositor.screenshot(identifier)?;
+                let mut picture = self.compositor.screenshot(identifier)?;
+                if let Some((window, elements)) = checked {
+                    self.redaction.picture(&window, elements, &mut picture)?;
+                }
                 (picture.to_png()?, picture.width, picture.height)
             }
         };

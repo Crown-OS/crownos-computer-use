@@ -64,14 +64,17 @@ fn dispatch(
     peer: PeerId,
     message: crownos_ipc::Message,
 ) -> Result<bool, crownos_ipc::Error> {
+    let redacted = daemon.callers.redacted(server, peer);
     let mut requests = Requests {
         handle,
         daemon,
         peer,
+        redacted,
     };
     computer_use::dispatch(&mut requests, server, peer, message)?;
     if server.peer_fd(peer).is_none() {
         daemon.goodbye(peer);
+        daemon.callers.forget(peer);
     }
     Ok(true)
 }
@@ -80,6 +83,8 @@ struct Requests<'a> {
     handle: &'a Handle,
     daemon: &'a mut Daemon,
     peer: PeerId,
+    /// The caller is an agent that Suja started.
+    redacted: bool,
 }
 
 impl Handler for Requests<'_> {
@@ -95,7 +100,8 @@ impl Handler for Requests<'_> {
     fn list_windows(&mut self) -> Result<Vec<WindowInfo>, RemoteError> {
         let daemon = &mut *self.daemon;
         let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.list_windows()))
+        let redacted = self.redacted;
+        tokio::task::block_in_place(|| handle.block_on(daemon.windows_for(redacted)))
             .map_err(|error| RemoteError::handler(error.to_string()))
     }
 
@@ -106,8 +112,11 @@ impl Handler for Requests<'_> {
     ) -> Result<Snapshot, RemoteError> {
         let daemon = &mut *self.daemon;
         let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.snapshot(&window, interactive_only)))
-            .map_err(|error| RemoteError::handler(error.to_string()))
+        let redacted = self.redacted;
+        tokio::task::block_in_place(|| {
+            handle.block_on(daemon.snapshot(&window, interactive_only, redacted))
+        })
+        .map_err(|error| RemoteError::handler(error.to_string()))
     }
 
     fn find(
@@ -118,7 +127,7 @@ impl Handler for Requests<'_> {
         text: Option<String>,
     ) -> Result<Vec<Element>, RemoteError> {
         self.daemon
-            .find(&window, &Query { role, name, text })
+            .find(&window, &Query { role, name, text }, self.redacted)
             .map_err(|error| RemoteError::handler(error.to_string()))
     }
 
@@ -163,7 +172,8 @@ impl Handler for Requests<'_> {
     fn screenshot(&mut self, window: String, sink: OwnedFd) -> Result<Screenshot, RemoteError> {
         let daemon = &mut *self.daemon;
         let handle = self.handle;
-        tokio::task::block_in_place(|| handle.block_on(daemon.screenshot(&window, sink)))
+        let redacted = self.redacted;
+        tokio::task::block_in_place(|| handle.block_on(daemon.screenshot(&window, sink, redacted)))
             .map_err(|error| RemoteError::handler(error.to_string()))
     }
 

@@ -3,7 +3,9 @@
 
 mod agents;
 mod browser_choice;
+mod callers;
 mod daemon;
+mod redaction;
 mod resolve;
 mod secret_typing;
 mod server;

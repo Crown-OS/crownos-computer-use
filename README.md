@@ -75,6 +75,19 @@ placement, so only CrownUI apps and browser tabs can be read, and nothing can be
 The daemon gives each agent its own cursor through `crownos_agent_cursor_v1` when the compositor
 offers it, and otherwise sends the input through `crownos_input_injector_v1` on the user's pointer.
 
+## Redaction for Suja's agents
+
+The agents that Suja starts get every text and picture through crownos-redact. The user's own coding agents do not. A connection counts as Suja's when `/usr/bin/sujad` is an ancestor of its process, so an agent cannot leave the redaction by starting a new bridge.
+
+- Window titles, snapshot elements and `find` results have each secret replaced by `<secret:NAME>` when the vault knows the value, else by `<secret>`.
+- In a screenshot, the boxes of the elements that show a secret get an opaque fill.
+- A window whose title names a secret file, such as `.env`, is not shown to these agents.
+- A window with no readable text cannot be checked, so its screenshot is refused. OCR for such windows comes later.
+- A browser tab that shows a secret is refused as a picture. Its snapshot still works.
+- When the secrets daemon cannot match secrets (it is locked or not running), these agents get an error and nothing else.
+
+Debug builds also redact for the descendants of the executables in `CROWNOS_COMPUTER_USE_DEBUG_REDACTED_ANCESTORS` (separated by `:`), for tests.
+
 ## The agent browser
 
 The daemon drives the browser chosen at install time (Brave, Google Chrome or Chromium) on a profile

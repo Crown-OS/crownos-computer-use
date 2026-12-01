@@ -189,10 +189,7 @@ impl Daemon {
             .ok_or(DaemonError::NoHello)
             .map_err(failed)?;
         let created = match &workspace {
-            Some(identifier) => {
-                self.compositor
-                    .create_cursor_in(identifier, &agent.name, agent.color)
-            }
+            Some(identifier) => self.compositor.create_cursor_in(identifier),
             None => self.compositor.create_cursor(&agent.name, agent.color),
         };
         tracing::info!(target: AUDIT, agent = %agent.name, workspace = ?workspace, cursor = ?created.as_ref().ok(), "agent cursor");

@@ -246,19 +246,26 @@ impl Layer {
             let _ = reply.send(Err(WaylandError::Missing("crownos_agent_cursor_v1")));
             return;
         };
-        let id = CursorId(self.next_cursor);
-        self.next_cursor += 1;
         let knows_workspaces =
             manager.version() >= crownos_agent_cursor_manager_v1::REQ_CREATE_CURSOR_IN_SINCE;
+        let id = CursorId(self.next_cursor);
         let cursor = match place {
-            CursorPlace::InWorkspace { workspace, .. } if knows_workspaces => {
+            CursorPlace::InWorkspace { workspace } if knows_workspaces => {
                 manager.create_cursor_in(workspace, queue, id)
             }
-            CursorPlace::InWorkspace { name, color, .. } | CursorPlace::Shared { name, color } => {
+            // A cursor of the shared agent area could reach windows outside the workspace.
+            CursorPlace::InWorkspace { .. } => {
+                let _ = reply.send(Err(WaylandError::Missing(
+                    "crownos_agent_cursor_manager_v1.create_cursor_in",
+                )));
+                return;
+            }
+            CursorPlace::Shared { name, color } => {
                 let name = protocol_text(&name, CURSOR_NAME_FALLBACK).into_owned();
                 manager.create_cursor(name, color, queue, id)
             }
         };
+        self.next_cursor += 1;
         self.cursor_waiters.insert(id, reply);
         self.cursors.insert(id, cursor);
     }

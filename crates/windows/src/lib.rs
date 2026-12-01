@@ -103,13 +103,9 @@ pub(crate) enum Command {
 pub(crate) enum CursorPlace {
     /// On the shared agent output, named and coloured by the daemon.
     Shared { name: String, color: u32 },
-    /// In one agent workspace. `name` and `color` are used when the compositor is too old to
-    /// know agent workspaces for cursors.
-    InWorkspace {
-        workspace: String,
-        name: String,
-        color: u32,
-    },
+    /// In one agent workspace. A compositor whose cursors do not know agent workspaces
+    /// refuses it.
+    InWorkspace { workspace: String },
 }
 
 pub(crate) type Reply<T> = mpsc::SyncSender<T>;
@@ -256,23 +252,16 @@ impl Compositor {
         self.ask_compositor(|reply| Command::CreateCursor(place, reply))
     }
 
-    /// A cursor of the agent's own that works only in the agent workspace `workspace`. A
-    /// compositor without agent workspaces for cursors makes it on the shared agent output with
-    /// `name` and `color`.
+    /// A cursor of the agent's own that works only in the agent workspace `workspace`. The
+    /// compositor shows the workspace's agent name and colour on it.
     ///
     /// # Errors
     ///
-    /// Fails without the protocol or when the compositor refuses.
-    pub fn create_cursor_in(
-        &self,
-        workspace: &str,
-        name: &str,
-        color: u32,
-    ) -> Result<CursorId, WaylandError> {
+    /// Fails without the protocol, when the compositor's cursors do not know agent workspaces,
+    /// or when the compositor refuses.
+    pub fn create_cursor_in(&self, workspace: &str) -> Result<CursorId, WaylandError> {
         let place = CursorPlace::InWorkspace {
             workspace: workspace.to_owned(),
-            name: name.to_owned(),
-            color,
         };
         self.ask_compositor(|reply| Command::CreateCursor(place, reply))
     }

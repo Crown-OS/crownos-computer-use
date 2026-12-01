@@ -5,7 +5,9 @@ use crownos_computer_use_protocol::{
     ActOutcome, PAUSED_MESSAGE, PauseState, STOPPED_MESSAGE, error_code,
 };
 use crownos_ipc::{PeerId, RemoteError};
-use crownos_window_layer::{AgentWorkspaceId, CursorId, RevokeReason, WorkspaceChange};
+use crownos_window_layer::{
+    AgentWorkspaceId, CursorId, RevokeReason, WorkspaceChange, WorkspaceHold,
+};
 
 use crate::daemon::{AUDIT, Daemon, DaemonError};
 use crate::workspace_state::{CursorState, Hold};
@@ -44,6 +46,26 @@ impl Daemon {
     /// Why the caller's requests are not done now, if they are not.
     pub(crate) fn hold(&self, peer: PeerId) -> Option<Hold> {
         self.agents.get(peer)?.workspace.hold()
+    }
+
+    /// The caller's hold as the compositor has it at this moment, also when the daemon has
+    /// not handled the user's takeover yet. Asked before input that the compositor cannot stop,
+    /// such as browser or accessibility actions.
+    ///
+    /// # Errors
+    ///
+    /// Fails without an answer from the compositor.
+    pub(crate) fn hold_now(&self, peer: PeerId) -> Result<Option<Hold>, DaemonError> {
+        if let Some(hold) = self.hold(peer) {
+            return Ok(Some(hold));
+        }
+        let Some(workspace) = self.agents.get(peer).and_then(|agent| agent.workspace.id()) else {
+            return Ok(None);
+        };
+        Ok(self.compositor.hold_now(workspace)?.map(|hold| match hold {
+            WorkspaceHold::Paused => Hold::Paused,
+            WorkspaceHold::Stopped => Hold::Stopped,
+        }))
     }
 
     /// # Errors
@@ -227,6 +249,9 @@ impl Daemon {
             .unwrap_or_default();
         if agent.workspace.apply(change) {
             tracing::info!(target: AUDIT, agent = %agent.name, workspace = %identifier, ?change, state = ?agent.workspace.pause_state(), "agent workspace changed");
+        }
+        if matches!(change, WorkspaceChange::Stopped | WorkspaceChange::Closed) {
+            self.compositor.forget_hold(workspace);
         }
     }
 

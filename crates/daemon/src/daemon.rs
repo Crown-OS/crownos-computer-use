@@ -273,6 +273,9 @@ impl Daemon {
         tracing::info!(target: AUDIT, agent = %agent_name, window = %identifier, %reference, role = %element.role, name = %element.name, action = action.name(), "act");
         self.acting_on(peer, &identifier);
         let window = self.window(&identifier).await?;
+        if let Some(hold) = self.hold_now(peer)? {
+            return Ok(hold.outcome());
+        }
         let result = match self.perform(&window, &element, action).await {
             Ok(result) => result,
             Err(SourceError::Unsupported(_)) => fallback(&element),

@@ -538,16 +538,20 @@ impl Daemon {
         };
         let (png, width, height) = match identifier.strip_prefix(BROWSER_PREFIX) {
             Some(target) => {
+                let png = self.browser().await?.screenshot(target).await?;
                 if let Some((window, elements)) = checked {
+                    self.check_unchanged_after_capture(&window, &elements)
+                        .await?;
                     self.redaction.browser_picture(&window, elements)?;
                 }
-                let png = self.browser().await?.screenshot(target).await?;
                 let (width, height) = png_size(&png);
                 (png, width, height)
             }
             None => {
                 let mut picture = self.compositor.screenshot(identifier)?;
                 if let Some((window, elements)) = checked {
+                    self.check_unchanged_after_capture(&window, &elements)
+                        .await?;
                     self.redaction.picture(&window, elements, &mut picture)?;
                 }
                 (picture.to_png()?, picture.width, picture.height)
@@ -560,6 +564,18 @@ impl Daemon {
             height,
             png_bytes: u64::try_from(png.len()).unwrap_or(u64::MAX),
         })
+    }
+
+    /// The elements that are checked for secrets must describe the picture: they are read
+    /// before the picture is taken and again after it, and a change refuses the picture.
+    async fn check_unchanged_after_capture(
+        &mut self,
+        window: &WindowInfo,
+        checked: &[Element],
+    ) -> Result<(), DaemonError> {
+        let (_, after_capture) = self.elements_of(window).await?;
+        Redaction::check_unchanged(window, checked, &after_capture)?;
+        Ok(())
     }
 
     pub(crate) async fn focus(

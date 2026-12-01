@@ -23,6 +23,8 @@ pub(crate) enum RedactionError {
     NoText(String),
     #[error("{0} shows a secret that cannot be covered in its picture; use snapshot")]
     SecretInPicture(String),
+    #[error("{0} changed while its picture was taken, so the picture is not sent; try again")]
+    Changed(String),
 }
 
 #[derive(Debug, Default)]
@@ -150,6 +152,25 @@ impl Redaction {
         Ok(())
     }
 
+    /// The elements that were checked for secrets describe the picture only when the window
+    /// shows the same elements after the picture was taken.
+    pub(crate) fn check_unchanged(
+        window: &WindowInfo,
+        checked: &[Element],
+        after_capture: &[Element],
+    ) -> Result<(), RedactionError> {
+        let same = checked.len() == after_capture.len()
+            && checked
+                .iter()
+                .zip(after_capture)
+                .all(|(before, after)| same_content(before, after));
+        if same {
+            Ok(())
+        } else {
+            Err(RedactionError::Changed(window.identifier.clone()))
+        }
+    }
+
     /// A browser tab's picture is sent only when its page shows no secret:
     /// its scale to the page is not known, so a box cannot be placed.
     pub(crate) fn browser_picture(
@@ -164,6 +185,16 @@ impl Redaction {
             Err(RedactionError::SecretInPicture(window.identifier.clone()))
         }
     }
+}
+
+/// What an element shows: its role, its text and its place. The references and the source ids
+/// of two reads differ.
+fn same_content(before: &Element, after: &Element) -> bool {
+    before.role == after.role
+        && before.name == after.name
+        && before.value == after.value
+        && before.bounds == after.bounds
+        && before.secure == after.secure
 }
 
 #[cfg(test)]
@@ -227,5 +258,19 @@ mod tests {
             Redaction::check_coverable(&window(), &unplaced),
             Err(RedactionError::SecretInPicture(_))
         ));
+    }
+
+    #[test]
+    fn a_window_that_changed_after_the_check_refuses_the_picture() {
+        let checked = [element("token", None, Bounds::new(0, 0, 10, 2))];
+        let mut later = checked.clone();
+        later[0].source_id = "2".to_owned();
+        assert!(Redaction::check_unchanged(&window(), &checked, &later).is_ok());
+        later[0].value = Some("sk_live_new".to_owned());
+        assert!(matches!(
+            Redaction::check_unchanged(&window(), &checked, &later),
+            Err(RedactionError::Changed(_))
+        ));
+        assert!(Redaction::check_unchanged(&window(), &checked, &[]).is_err());
     }
 }

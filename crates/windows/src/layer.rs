@@ -23,6 +23,8 @@ use crownos_ui_elements::Bounds;
 use tokio::sync::mpsc::UnboundedSender;
 use wayland_client::backend::ObjectId;
 use wayland_client::globals::{GlobalList, GlobalListContents};
+use wayland_client::protocol::wl_callback::{self, WlCallback};
+use wayland_client::protocol::wl_display::WlDisplay;
 use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -44,6 +46,7 @@ use crate::input::{CursorId, InputEvent, InputFrame};
 use crate::outputs::Outputs;
 use crate::util::protocol_text::protocol_text;
 use crate::worker::WorkerState;
+use crate::workspace_holds::WorkspaceHolds;
 use crate::workspace_objects::WorkspaceObjects;
 use crate::{Capabilities, Command, CursorPlace, Reply, WindowEvent};
 
@@ -71,6 +74,7 @@ struct Controlled {
 }
 
 pub(crate) struct Layer {
+    display: WlDisplay,
     outputs: Outputs,
     events: UnboundedSender<WindowEvent>,
     toplevels: HashMap<ObjectId, Toplevel>,
@@ -94,7 +98,14 @@ impl Layer {
         globals: &GlobalList,
         queue: &QueueHandle<Self>,
         events: UnboundedSender<WindowEvent>,
+        holds: WorkspaceHolds,
     ) -> Result<Self, WaylandError> {
+        let backend = globals
+            .registry()
+            .backend()
+            .upgrade()
+            .ok_or(WaylandError::ThreadGone)?;
+        let display = Connection::from_backend(backend).display();
         let control: Option<CrownosWindowControlManagerV1> =
             globals.bind(queue, WINDOW_CONTROL_VERSION, ()).ok();
         let list: Option<ExtForeignToplevelListV1> = globals.bind(queue, ANY_VERSION, ()).ok();
@@ -116,6 +127,7 @@ impl Layer {
             control.get_agent_workspace();
         }
         Ok(Self {
+            display,
             outputs: Outputs::bind_existing(globals, queue),
             events,
             toplevels: HashMap::new(),
@@ -130,7 +142,7 @@ impl Layer {
             cursors: HashMap::new(),
             cursor_waiters: HashMap::new(),
             next_cursor: 1,
-            workspaces: WorkspaceObjects::bind(globals, queue),
+            workspaces: WorkspaceObjects::bind(globals, queue, holds),
             captures,
         })
     }
@@ -334,6 +346,9 @@ impl WorkerState for Layer {
         match command {
             Command::Capabilities(reply) => {
                 let _ = reply.send(self.capabilities());
+            }
+            Command::Sync(reply) => {
+                self.display.sync(queue, reply);
             }
             Command::Windows(reply) => {
                 let _ = reply.send(self.windows());
@@ -690,3 +705,19 @@ impl Dispatch<CrownosInputInjectorV1, ()> for Layer {
 delegate_noop!(Layer: ignore WlSeat);
 delegate_noop!(Layer: ignore CrownosInputManagerV1);
 delegate_noop!(Layer: ignore CrownosAgentCursorManagerV1);
+
+/// `done` of a `wl_display.sync`: the compositor's events sent before it are handled.
+impl Dispatch<WlCallback, Reply<Result<(), WaylandError>>> for Layer {
+    fn event(
+        _state: &mut Self,
+        _callback: &WlCallback,
+        event: wl_callback::Event,
+        reply: &Reply<Result<(), WaylandError>>,
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            let _ = reply.send(Ok(()));
+        }
+    }
+}

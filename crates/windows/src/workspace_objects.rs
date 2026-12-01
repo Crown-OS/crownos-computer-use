@@ -14,6 +14,7 @@ use crate::agent_workspace::{AgentWorkspace, AgentWorkspaceId, WorkspaceChange};
 use crate::error::WaylandError;
 use crate::layer::Layer;
 use crate::util::protocol_text::protocol_text;
+use crate::workspace_holds::WorkspaceHolds;
 use crate::{Reply, WindowEvent};
 
 const MANAGER_VERSION: std::ops::RangeInclusive<u32> = 1..=1;
@@ -35,15 +36,21 @@ pub(crate) struct WorkspaceObjects {
     objects: HashMap<AgentWorkspaceId, CrownosAgentWorkspaceV1>,
     waiters: HashMap<AgentWorkspaceId, WorkspaceReply>,
     next_id: u32,
+    holds: WorkspaceHolds,
 }
 
 impl WorkspaceObjects {
-    pub(crate) fn bind(globals: &GlobalList, queue: &QueueHandle<Layer>) -> Self {
+    pub(crate) fn bind(
+        globals: &GlobalList,
+        queue: &QueueHandle<Layer>,
+        holds: WorkspaceHolds,
+    ) -> Self {
         Self {
             manager: globals.bind(queue, MANAGER_VERSION, ()).ok(),
             objects: HashMap::new(),
             waiters: HashMap::new(),
             next_id: 1,
+            holds,
         }
     }
 
@@ -91,6 +98,7 @@ impl WorkspaceObjects {
 
     pub(crate) fn destroy(&mut self, id: AgentWorkspaceId) {
         self.waiters.remove(&id);
+        self.holds.forget(id);
         if let Some(object) = self.objects.remove(&id) {
             object.destroy();
         }
@@ -153,6 +161,7 @@ impl Dispatch<CrownosAgentWorkspaceV1, AgentWorkspaceId> for Layer {
         _queue: &QueueHandle<Self>,
     ) {
         if let Some(change) = state.workspaces.on_event(*id, event) {
+            state.workspaces.holds.record(*id, change);
             state.emit(WindowEvent::AgentWorkspace {
                 workspace: *id,
                 change,

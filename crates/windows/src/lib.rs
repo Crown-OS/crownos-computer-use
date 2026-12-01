@@ -16,6 +16,7 @@ mod layer;
 mod outputs;
 pub mod util;
 mod worker;
+mod workspace_holds;
 mod workspace_objects;
 
 use std::sync::mpsc;
@@ -27,9 +28,11 @@ use tokio::sync::mpsc::UnboundedReceiver;
 pub use agent_workspace::{AgentWorkspace, AgentWorkspaceId, RevokeReason, WorkspaceChange};
 pub use error::WaylandError;
 pub use input::{BTN_LEFT, BTN_RIGHT, CursorId, InputEvent, InputFrame};
+pub use workspace_holds::WorkspaceHold;
 
 use layer::Layer;
 use worker::WorkerHandle;
+use workspace_holds::WorkspaceHolds;
 use workspace_objects::WorkspaceRequest;
 
 /// How long the daemon waits for the compositor to make a workspace or a cursor.
@@ -76,6 +79,8 @@ pub struct Picture {
 #[derive(Debug)]
 pub(crate) enum Command {
     Capabilities(Reply<Capabilities>),
+    /// Answers once the compositor's events that came before it are handled.
+    Sync(Reply<Result<(), WaylandError>>),
     Windows(Reply<Vec<WindowInfo>>),
     Focus(String),
     Close(String),
@@ -114,6 +119,7 @@ pub(crate) type Reply<T> = mpsc::SyncSender<T>;
 #[derive(Debug, Clone)]
 pub struct Compositor {
     worker: std::sync::Arc<WorkerHandle<Command>>,
+    holds: WorkspaceHolds,
 }
 
 impl Compositor {
@@ -124,12 +130,15 @@ impl Compositor {
     /// Fails without a compositor, or when it offers neither window list.
     pub fn connect() -> Result<(Self, UnboundedReceiver<WindowEvent>), WaylandError> {
         let (events, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let holds = WorkspaceHolds::default();
+        let layer_holds = holds.clone();
         let worker = WorkerHandle::spawn("crownos-window-layer", move |globals, queue| {
-            Layer::bind(globals, queue, events)
+            Layer::bind(globals, queue, events, layer_holds)
         })?;
         Ok((
             Self {
                 worker: std::sync::Arc::new(worker),
+                holds,
             },
             receiver,
         ))
@@ -307,6 +316,25 @@ impl Compositor {
     ) -> Result<(), WaylandError> {
         self.worker
             .send(Command::ActingOn(workspace, identifier.to_owned()))
+    }
+
+    /// The user's hold on `workspace` now: the compositor's events that came before this call
+    /// are handled first, also when the daemon has not read them yet.
+    ///
+    /// # Errors
+    ///
+    /// Fails once the connection is gone, or when the compositor does not answer.
+    pub fn hold_now(
+        &self,
+        workspace: AgentWorkspaceId,
+    ) -> Result<Option<WorkspaceHold>, WaylandError> {
+        self.ask_compositor(Command::Sync)?;
+        Ok(self.holds.get(workspace))
+    }
+
+    /// The daemon handled the end of `workspace`, so its hold is not needed any more.
+    pub fn forget_hold(&self, workspace: AgentWorkspaceId) {
+        self.holds.forget(workspace);
     }
 
     /// The agent completed its task. The workspace stays with its windows.

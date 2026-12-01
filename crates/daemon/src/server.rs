@@ -140,7 +140,7 @@ impl Requests<'_> {
 /// `list_windows`, `agent_workspace`, `end_task` and `pause_state` do not.
 impl Handler for Requests<'_> {
     fn hello(&mut self, agent: String, color: u32, agent_pid: u32) -> Result<u32, RemoteError> {
-        Ok(self.daemon.hello(self.peer, agent, color, agent_pid))
+        Ok(self.daemon.hello(self.peer, agent, color, agent_pid)?)
     }
 
     fn begin_task(&mut self, title: String) -> Result<String, RemoteError> {

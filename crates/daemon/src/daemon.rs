@@ -42,6 +42,8 @@ const NEW_WINDOW_POLL: Duration = Duration::from_millis(50);
 pub(crate) enum DaemonError {
     #[error("say hello first")]
     NoHello,
+    #[error(transparent)]
+    AlreadyIntroduced(#[from] crate::agents::AlreadyIntroduced),
     #[error("{}", .0.message())]
     Held(Hold),
     #[error("no window is called {0}")]
@@ -104,14 +106,26 @@ impl Daemon {
     }
 
     /// Registers the caller. The agent gets no workspace and no cursor until it needs them.
-    pub(crate) fn hello(&mut self, peer: PeerId, name: String, color: u32, agent_pid: u32) -> u32 {
-        tracing::info!(target: AUDIT, agent = %name, agent_pid, "agent connected");
+    ///
+    /// # Errors
+    ///
+    /// Refuses a second hello on one connection, which would end the user's pause or stop.
+    pub(crate) fn hello(
+        &mut self,
+        peer: PeerId,
+        name: String,
+        color: u32,
+        agent_pid: u32,
+    ) -> Result<u32, DaemonError> {
         let color = if color == 0 {
             DEFAULT_AGENT_COLOR
         } else {
             color
         };
-        self.agents.register(peer, name, color, agent_pid)
+        let agent = name.clone();
+        let id = self.agents.register(peer, name, color, agent_pid)?;
+        tracing::info!(target: AUDIT, %agent, agent_pid, "agent connected");
+        Ok(id)
     }
 
     /// Destroys the agent's cursor. The compositor keeps its workspace as finished.

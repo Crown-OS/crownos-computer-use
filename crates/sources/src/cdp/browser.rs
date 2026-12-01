@@ -61,6 +61,8 @@ impl Browser {
             .arg("--remote-debugging-pipe")
             .arg("--no-first-run")
             .arg("--no-default-browser-check")
+            // Each window is made for a tab, so a new window is always the window of that tab.
+            .arg("--no-startup-window")
             .args(extra_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

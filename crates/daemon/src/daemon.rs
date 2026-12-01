@@ -470,9 +470,9 @@ impl Daemon {
             .collect())
     }
 
-    /// Moves each agent browser window that is not in `before` to `workspace`. One of them is
-    /// the new window of the tab. The browser's first window can be another one, which is also
-    /// better out of the user's sight.
+    /// Moves each agent browser window that is not in `before` to `workspace`. The browser opens
+    /// no window of its own (`--no-startup-window`), so one new window is the tab's window. When
+    /// a page opened another window at the same time, the tab is not tied to either.
     async fn move_new_browser_windows(
         &mut self,
         before: &[String],

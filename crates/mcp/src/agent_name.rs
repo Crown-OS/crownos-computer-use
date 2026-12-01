@@ -12,7 +12,7 @@ pub(crate) fn display_name(client_name: &str) -> String {
         Some("Claude")
     } else if is_family(&lowercase, "codex") {
         Some("Codex")
-    } else if lowercase.starts_with("gemini") {
+    } else if is_family(&lowercase, "gemini") {
         Some("Gemini")
     } else if is_family(&lowercase, "opencode") {
         Some("opencode")
@@ -56,6 +56,7 @@ mod tests {
         assert_eq!(display_name("cursor"), "Cursor");
         assert_eq!(display_name("claudette"), "Claudette");
         assert_eq!(display_name("codexter"), "Codexter");
+        assert_eq!(display_name("geminix"), "Geminix");
         assert_eq!(display_name(" zed "), "Zed");
     }
 

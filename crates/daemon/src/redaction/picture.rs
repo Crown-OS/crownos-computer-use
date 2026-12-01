@@ -17,16 +17,22 @@ fn to_pixels(bounds: Bounds, picture_width: u32, window_width: i32) -> Option<Pi
     };
     // A clamped, non-negative value below u32::MAX: the cast cannot cut it.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let pixels = |value: i32| {
-        (f64::from(value.max(0)) * scale)
-            .round()
-            .clamp(0.0, f64::from(u32::MAX)) as u32
+    let pixel = |value: f64| value.clamp(0.0, f64::from(u32::MAX)) as u32;
+    let scaled = |value: i32| f64::from(value) * scale;
+    // Every pixel that the scaled box touches is filled: its start edge goes down to a whole
+    // pixel and its end edge up.
+    let edges = |start: i32, length: i32| {
+        let first = pixel(scaled(start.max(0)).floor());
+        let end = pixel(scaled(start.saturating_add(length).max(0)).ceil());
+        (first, end.saturating_sub(first).max(1))
     };
+    let (x, width) = edges(bounds.x, bounds.width);
+    let (y, height) = edges(bounds.y, bounds.height);
     Some(PixelBox {
-        x: pixels(bounds.x),
-        y: pixels(bounds.y),
-        width: pixels(bounds.width).max(1),
-        height: pixels(bounds.height).max(1),
+        x,
+        y,
+        width,
+        height,
     })
 }
 
@@ -58,6 +64,20 @@ pub(crate) fn fill(
 #[allow(clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_at_a_fractional_scale_covers_every_pixel_it_touches() {
+        let filled = to_pixels(Bounds::new(1, 1, 1, 1), 3, 2);
+        assert_eq!(
+            filled.map(|pixels| (pixels.x, pixels.y, pixels.width, pixels.height)),
+            Some((1, 1, 2, 2))
+        );
+        let whole = to_pixels(Bounds::new(2, 2, 3, 3), 20, 10);
+        assert_eq!(
+            whole.map(|pixels| (pixels.x, pixels.y, pixels.width, pixels.height)),
+            Some((4, 4, 6, 6))
+        );
+    }
 
     #[test]
     fn a_box_scales_with_the_picture_and_its_pixels_are_filled() {

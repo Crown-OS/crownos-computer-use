@@ -123,24 +123,38 @@ impl<Peer: Copy + Eq + Hash> Agents<Peer> {
             .find(|agent| agent.cursor.live() == Some(cursor))
     }
 
-    /// Whether the agent with this process may go on. A pid of 0 is no agent.
+    /// Whether the agent with this process may go on. A pid of 0 is no agent. A stop is
+    /// answered one time: it is marked as told only when the answer is `Stopped`, so a stop
+    /// that a paused connection of the same process hides is told after the resume.
     pub(crate) fn pause_state(&mut self, agent_pid: u32) -> PauseState {
         if agent_pid == 0 {
             return PauseState::Running;
         }
-        combined_pause_state(
-            self.by_peer
-                .values_mut()
-                .filter(|agent| agent.agent_pid == agent_pid)
-                .map(|agent| match agent.workspace.pause_state() {
-                    PauseState::Stopped if agent.stop_reported => PauseState::Running,
-                    PauseState::Stopped => {
-                        agent.stop_reported = true;
-                        PauseState::Stopped
-                    }
-                    state => state,
-                }),
-        )
+        let mut connections: Vec<&mut Agent> = self
+            .by_peer
+            .values_mut()
+            .filter(|agent| agent.agent_pid == agent_pid)
+            .collect();
+        let answer =
+            combined_pause_state(connections.iter().map(|agent| agent.untold_pause_state()));
+        if answer == PauseState::Stopped {
+            for agent in &mut connections {
+                if agent.workspace.pause_state() == PauseState::Stopped {
+                    agent.stop_reported = true;
+                }
+            }
+        }
+        answer
+    }
+}
+
+impl Agent {
+    /// The state of this connection, with a stop that was already told counted as running.
+    fn untold_pause_state(&self) -> PauseState {
+        match self.workspace.pause_state() {
+            PauseState::Stopped if self.stop_reported => PauseState::Running,
+            state => state,
+        }
     }
 }
 
@@ -188,5 +202,25 @@ mod tests {
             Some(AgentWorkspaceId(1))
         );
         assert_eq!(agents.register(2, "Claude".to_owned(), 0, 7).ok(), Some(2));
+    }
+
+    #[test]
+    fn a_stop_hidden_by_a_pause_is_told_after_the_resume() {
+        let mut agents = Agents::<u32>::default();
+        for peer in [1, 2] {
+            assert!(
+                agents
+                    .register(peer, "Codex".to_owned(), 0, AGENT_PID)
+                    .is_ok()
+            );
+            working(&mut agents, peer, peer);
+        }
+        change(&mut agents, 1, WorkspaceChange::Stopped);
+        change(&mut agents, 2, WorkspaceChange::Paused);
+        assert_eq!(agents.pause_state(AGENT_PID), PauseState::Paused);
+        assert_eq!(agents.pause_state(AGENT_PID), PauseState::Paused);
+        change(&mut agents, 2, WorkspaceChange::Resumed);
+        assert_eq!(agents.pause_state(AGENT_PID), PauseState::Stopped);
+        assert_eq!(agents.pause_state(AGENT_PID), PauseState::Running);
     }
 }

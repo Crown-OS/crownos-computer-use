@@ -24,7 +24,7 @@ use crate::agent_workspaces::SHARED_AGENT_WORKSPACE;
 use crate::agents::Agents;
 use crate::browser_choice::chosen_browser;
 use crate::callers::Callers;
-use crate::redaction::{Redaction, RedactionError};
+use crate::redaction::{Redaction, RedactionError, RedactionPolicy};
 use crate::resolve::{BROWSER_PREFIX, Route, route};
 use crate::typed_fields::{ReadAccess, TypedFields};
 use crate::util::browser_window::BrowserIdentity;
@@ -168,13 +168,14 @@ impl Daemon {
         Ok(windows)
     }
 
-    /// The windows as `redacted` callers see them: secrets in titles replaced.
+    /// The windows as callers of `policy` see them: for a redacted caller, secrets in titles
+    /// replaced.
     pub(crate) async fn windows_for(
         &mut self,
-        redacted: bool,
+        policy: RedactionPolicy,
     ) -> Result<Vec<WindowInfo>, DaemonError> {
         let mut windows = self.list_windows().await?;
-        if redacted {
+        if policy == RedactionPolicy::Required {
             self.redaction.titles(&mut windows)?;
         }
         Ok(windows)
@@ -192,14 +193,14 @@ impl Daemon {
         &mut self,
         identifier: &str,
         interactive_only: bool,
-        redacted: bool,
+        policy: RedactionPolicy,
     ) -> Result<Snapshot, DaemonError> {
         self.refresh_typed_fields().await;
         if self.typed_fields.element_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
         }
         let window = self.window(identifier).await?;
-        if redacted {
+        if policy == RedactionPolicy::Required {
             Redaction::check_window(&window)?;
         }
         let (source, mut elements) = self.elements_of(&window).await?;
@@ -212,19 +213,19 @@ impl Daemon {
         } else {
             snapshot.clone()
         };
-        if redacted {
+        if policy == RedactionPolicy::Required {
             self.redaction.elements(&mut snapshot.elements)?;
         }
         Ok(snapshot)
     }
 
-    /// Searches the stored snapshot, whose typed fields are already hidden. For `redacted`
+    /// Searches the stored snapshot, whose typed fields are already hidden. For redacted
     /// callers the search runs on the elements with their secrets replaced.
     pub(crate) fn find(
         &mut self,
         identifier: &str,
         query: &Query,
-        redacted: bool,
+        policy: RedactionPolicy,
     ) -> Result<Vec<Element>, DaemonError> {
         if self.typed_fields.element_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
@@ -232,7 +233,7 @@ impl Daemon {
         let Some(snapshot) = self.snapshots.current(&WindowHandle(identifier.to_owned())) else {
             return Ok(Vec::new());
         };
-        if redacted {
+        if policy == RedactionPolicy::Required {
             let elements = snapshot.elements.clone();
             return Ok(self.redaction.find_elements(elements, query)?);
         }
@@ -432,7 +433,7 @@ impl Daemon {
         &mut self,
         peer: PeerId,
         url: &str,
-        redacted: bool,
+        policy: RedactionPolicy,
     ) -> Result<WindowInfo, DaemonError> {
         self.running_browser().await?;
         let workspace = self.own_workspace_or_shared(peer)?;
@@ -446,7 +447,7 @@ impl Daemon {
                 .await?;
         }
         let mut window = tab_window(tab, app_id);
-        if redacted {
+        if policy == RedactionPolicy::Required {
             self.redaction.titles(std::slice::from_mut(&mut window))?;
         }
         Ok(window)
@@ -522,13 +523,13 @@ impl Daemon {
         &mut self,
         identifier: &str,
         sink: OwnedFd,
-        redacted: bool,
+        policy: RedactionPolicy,
     ) -> Result<Screenshot, DaemonError> {
         self.refresh_typed_fields().await;
         if self.typed_fields.picture_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
         }
-        let checked = if redacted {
+        let checked = if policy == RedactionPolicy::Required {
             let window = self.window(identifier).await?;
             let (_, elements) = self.elements_of(&window).await?;
             Some((window, elements))

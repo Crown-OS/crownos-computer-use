@@ -27,6 +27,15 @@ pub(crate) enum RedactionError {
     Changed(String),
 }
 
+/// Whether a caller gets its texts and pictures redacted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RedactionPolicy {
+    /// An agent that Suja started: every text and picture passes the redaction.
+    Required,
+    /// The user's own agents and programs.
+    Unrestricted,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Redaction {
     redactor: Option<Redactor>,

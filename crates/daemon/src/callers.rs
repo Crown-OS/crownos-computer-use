@@ -9,6 +9,8 @@ use std::path::PathBuf;
 
 use crownos_ipc::{Caller, Credentials, PeerId, Server};
 
+use crate::redaction::RedactionPolicy;
+
 const REDACTED_ANCESTORS: [&str; 1] = ["/usr/bin/sujad"];
 /// Debug builds only: more executables, separated by `:`, whose
 /// descendants get redacted output, for nested tests.
@@ -88,14 +90,14 @@ pub(crate) fn ancestry(pid: i32, executables: &[PathBuf], tree: &impl ProcessTre
 #[derive(Debug)]
 pub(crate) struct Callers {
     ancestors: Vec<PathBuf>,
-    redacted: HashMap<PeerId, bool>,
+    policies: HashMap<PeerId, RedactionPolicy>,
 }
 
 impl Default for Callers {
     fn default() -> Self {
         Self {
             ancestors: redacted_ancestors(),
-            redacted: HashMap::new(),
+            policies: HashMap::new(),
         }
     }
 }
@@ -103,7 +105,7 @@ impl Default for Callers {
 impl Callers {
     /// Whether `peer` gets redacted output. A peer whose process cannot be
     /// read gets it too.
-    pub(crate) fn redacted(&mut self, server: &Server, peer: PeerId) -> bool {
+    pub(crate) fn policy(&mut self, server: &Server, peer: PeerId) -> RedactionPolicy {
         let credentials = server
             .peer_fd(peer)
             .and_then(|fd| Credentials::from_socket(fd).ok());
@@ -111,25 +113,27 @@ impl Callers {
     }
 
     pub(crate) fn may_receive_titles(&mut self, caller: Caller<'_>) -> bool {
-        !self.classify(caller.peer, Some(caller.credentials.pid))
+        self.classify(caller.peer, Some(caller.credentials.pid)) == RedactionPolicy::Unrestricted
     }
 
     /// A peer gets unredacted output only when its whole ancestry is known and has none of
     /// the redacted executables.
-    fn classify(&mut self, peer: PeerId, pid: Option<i32>) -> bool {
-        *self.redacted.entry(peer).or_insert_with(|| {
-            let redacted = pid.is_none_or(|pid| {
-                ancestry(pid, &self.ancestors, &ProcTree) != Ancestry::Unrelated
+    fn classify(&mut self, peer: PeerId, pid: Option<i32>) -> RedactionPolicy {
+        *self.policies.entry(peer).or_insert_with(|| {
+            let unrelated = pid.is_some_and(|pid| {
+                ancestry(pid, &self.ancestors, &ProcTree) == Ancestry::Unrelated
             });
-            if redacted {
+            if unrelated {
+                RedactionPolicy::Unrestricted
+            } else {
                 tracing::info!(target: crate::daemon::AUDIT, ?pid, "this connection gets redacted output");
+                RedactionPolicy::Required
             }
-            redacted
         })
     }
 
     pub(crate) fn forget_departed(&mut self, is_connected: impl Fn(PeerId) -> bool) {
-        self.redacted.retain(|peer, _| is_connected(*peer));
+        self.policies.retain(|peer, _| is_connected(*peer));
     }
 }
 

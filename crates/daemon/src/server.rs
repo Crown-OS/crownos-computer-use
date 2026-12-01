@@ -15,6 +15,7 @@ use tokio::sync::Notify;
 
 use crate::daemon::{Daemon, DaemonError};
 use crate::outbox::{Outbox, Outgoing};
+use crate::redaction::RedactionPolicy;
 
 pub(crate) async fn run() -> Result<()> {
     let (compositor, window_events) =
@@ -96,12 +97,12 @@ fn dispatch(
     message: crownos_ipc::Message,
 ) -> Result<bool, crownos_ipc::Error> {
     forget_departed(daemon, server);
-    let redacted = daemon.callers.redacted(server, peer);
+    let policy = daemon.callers.policy(server, peer);
     let mut requests = Requests {
         handle,
         daemon,
         peer,
-        redacted,
+        policy,
     };
     computer_use::dispatch(&mut requests, server, peer, message)?;
     forget_departed(daemon, server);
@@ -112,8 +113,8 @@ struct Requests<'a> {
     handle: &'a Handle,
     daemon: &'a mut Daemon,
     peer: PeerId,
-    /// The caller is an agent that Suja started.
-    redacted: bool,
+    /// Whether the caller is an agent that Suja started.
+    policy: RedactionPolicy,
 }
 
 impl Requests<'_> {
@@ -156,8 +157,8 @@ impl Handler for Requests<'_> {
     }
 
     fn list_windows(&mut self) -> Result<Vec<WindowInfo>, RemoteError> {
-        let redacted = self.redacted;
-        self.block_on(async |daemon, _| daemon.windows_for(redacted).await)
+        let policy = self.policy;
+        self.block_on(async |daemon, _| daemon.windows_for(policy).await)
     }
 
     fn snapshot(
@@ -166,8 +167,8 @@ impl Handler for Requests<'_> {
         interactive_only: bool,
     ) -> Result<Snapshot, RemoteError> {
         self.check_hold()?;
-        let redacted = self.redacted;
-        self.block_on(async |daemon, _| daemon.snapshot(&window, interactive_only, redacted).await)
+        let policy = self.policy;
+        self.block_on(async |daemon, _| daemon.snapshot(&window, interactive_only, policy).await)
     }
 
     fn find(
@@ -180,7 +181,7 @@ impl Handler for Requests<'_> {
         self.check_hold()?;
         Ok(self
             .daemon
-            .find(&window, &Query { role, name, text }, self.redacted)?)
+            .find(&window, &Query { role, name, text }, self.policy)?)
     }
 
     fn act(&mut self, reference: String, action: Action) -> Result<ActOutcome, RemoteError> {
@@ -222,8 +223,8 @@ impl Handler for Requests<'_> {
 
     fn screenshot(&mut self, window: String, sink: OwnedFd) -> Result<Screenshot, RemoteError> {
         self.check_hold()?;
-        let redacted = self.redacted;
-        self.block_on(async |daemon, _| daemon.screenshot(&window, sink, redacted).await)
+        let policy = self.policy;
+        self.block_on(async |daemon, _| daemon.screenshot(&window, sink, policy).await)
     }
 
     fn focus(&mut self, window: String) -> Result<(), RemoteError> {
@@ -257,7 +258,7 @@ impl Handler for Requests<'_> {
 
     fn open_url(&mut self, url: String) -> Result<WindowInfo, RemoteError> {
         self.check_hold()?;
-        let redacted = self.redacted;
-        self.block_on(async |daemon, peer| daemon.open_url(peer, &url, redacted).await)
+        let policy = self.policy;
+        self.block_on(async |daemon, peer| daemon.open_url(peer, &url, policy).await)
     }
 }

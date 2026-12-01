@@ -109,9 +109,13 @@ impl Redaction {
     /// and has some text.
     fn check_readable(window: &WindowInfo, elements: &[Element]) -> Result<(), RedactionError> {
         Self::check_window(window)?;
-        let has_text = elements
-            .iter()
-            .any(|element| !element.name.trim().is_empty() || element.value.is_some());
+        let has_text = elements.iter().any(|element| {
+            !element.name.trim().is_empty()
+                || element
+                    .value
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+        });
         if has_text {
             Ok(())
         } else {
@@ -130,7 +134,19 @@ impl Redaction {
     ) -> Result<(), RedactionError> {
         Self::check_readable(window, &elements)?;
         let secret_bounds = self.elements(&mut elements)?;
+        Self::check_coverable(window, &secret_bounds)?;
         picture::fill(picture, &secret_bounds, window.bounds.width)?;
+        Ok(())
+    }
+
+    /// A secret can be covered only where its element has a place in the window.
+    fn check_coverable(
+        window: &WindowInfo,
+        secret_bounds: &[Bounds],
+    ) -> Result<(), RedactionError> {
+        if secret_bounds.iter().any(Bounds::is_empty) {
+            return Err(RedactionError::SecretInPicture(window.identifier.clone()));
+        }
         Ok(())
     }
 
@@ -147,5 +163,69 @@ impl Redaction {
         } else {
             Err(RedactionError::SecretInPicture(window.identifier.clone()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crownos_computer_use_protocol::WindowState;
+    use crownos_ui_elements::{ElementRef, Source};
+
+    use super::*;
+
+    fn window() -> WindowInfo {
+        WindowInfo {
+            identifier: "w1".to_owned(),
+            app_id: "kitty".to_owned(),
+            title: "notes".to_owned(),
+            pid: 0,
+            bounds: Bounds::new(0, 0, 100, 100),
+            output: String::new(),
+            workspace: String::new(),
+            state: WindowState::default(),
+            browser_tab: false,
+        }
+    }
+
+    fn element(name: &str, value: Option<&str>, bounds: Bounds) -> Element {
+        Element {
+            reference: "@s1:e1"
+                .parse::<ElementRef>()
+                .unwrap_or_else(|_| unreachable!()),
+            role: "text".to_owned(),
+            name: name.to_owned(),
+            value: value.map(str::to_owned),
+            bounds,
+            actions: Vec::new(),
+            secure: false,
+            source: Source::Atspi,
+            source_id: "1".to_owned(),
+            depth: 0,
+        }
+    }
+
+    #[test]
+    fn blank_names_and_blank_values_are_no_text_to_check() {
+        let blank = [
+            element(" ", Some(""), Bounds::default()),
+            element("", Some("  "), Bounds::default()),
+        ];
+        assert!(matches!(
+            Redaction::check_readable(&window(), &blank),
+            Err(RedactionError::NoText(_))
+        ));
+        let with_value = [element("", Some("hello"), Bounds::default())];
+        assert!(Redaction::check_readable(&window(), &with_value).is_ok());
+    }
+
+    #[test]
+    fn a_secret_without_a_place_in_the_window_refuses_the_picture() {
+        let placed = [Bounds::new(1, 1, 5, 2)];
+        assert!(Redaction::check_coverable(&window(), &placed).is_ok());
+        let unplaced = [Bounds::new(1, 1, 5, 2), Bounds::default()];
+        assert!(matches!(
+            Redaction::check_coverable(&window(), &unplaced),
+            Err(RedactionError::SecretInPicture(_))
+        ));
     }
 }

@@ -30,32 +30,59 @@ fn redacted_ancestors() -> Vec<PathBuf> {
     ancestors
 }
 
-fn parent_of(pid: i32) -> Option<i32> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let after_name = &stat[stat.rfind(')')? + 1..];
-    after_name.split_whitespace().nth(1)?.parse().ok()
+/// What the walk up a process's ancestors found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ancestry {
+    /// One of the executables runs the process or one of its ancestors.
+    Descends,
+    /// The walk reached the first process and found none of them.
+    Unrelated,
+    /// A parent could not be read, or the walk was too long: nothing is known.
+    Unknown,
 }
 
-fn executable_of(pid: i32) -> Option<PathBuf> {
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+/// How the walk reads processes, so that tests can give a made-up tree.
+pub(crate) trait ProcessTree {
+    fn parent_of(&self, pid: i32) -> Option<i32>;
+    fn executable_of(&self, pid: i32) -> Option<PathBuf>;
 }
 
-/// Whether `pid` or one of its ancestors runs one of `executables`.
-pub(crate) fn descends_from(pid: i32, executables: &[PathBuf]) -> bool {
+/// The processes of this system, read from `/proc`.
+struct ProcTree;
+
+impl ProcessTree for ProcTree {
+    fn parent_of(&self, pid: i32) -> Option<i32> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        let after_name = &stat[stat.rfind(')')? + 1..];
+        after_name.split_whitespace().nth(1)?.parse().ok()
+    }
+
+    /// `None` also for a process of another user, which is not the user's sujad.
+    fn executable_of(&self, pid: i32) -> Option<PathBuf> {
+        std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+    }
+}
+
+/// Whether `pid` or one of its ancestors runs one of `executables`. Only a walk that reaches
+/// the first process proves that none does.
+pub(crate) fn ancestry(pid: i32, executables: &[PathBuf], tree: &impl ProcessTree) -> Ancestry {
     let mut current = pid;
     for _ in 0..MAX_ANCESTORS {
         if current <= 1 {
-            return false;
+            return Ancestry::Unrelated;
         }
-        if executable_of(current).is_some_and(|exe| executables.iter().any(|path| path == &exe)) {
-            return true;
+        if tree
+            .executable_of(current)
+            .is_some_and(|exe| executables.iter().any(|path| path == &exe))
+        {
+            return Ancestry::Descends;
         }
-        match parent_of(current) {
+        match tree.parent_of(current) {
             Some(parent) => current = parent,
-            None => return false,
+            None => return Ancestry::Unknown,
         }
     }
-    false
+    Ancestry::Unknown
 }
 
 #[derive(Debug)]
@@ -87,9 +114,13 @@ impl Callers {
         !self.classify(caller.peer, Some(caller.credentials.pid))
     }
 
+    /// A peer gets unredacted output only when its whole ancestry is known and has none of
+    /// the redacted executables.
     fn classify(&mut self, peer: PeerId, pid: Option<i32>) -> bool {
         *self.redacted.entry(peer).or_insert_with(|| {
-            let redacted = pid.is_none_or(|pid| descends_from(pid, &self.ancestors));
+            let redacted = pid.is_none_or(|pid| {
+                ancestry(pid, &self.ancestors, &ProcTree) != Ancestry::Unrelated
+            });
             if redacted {
                 tracing::info!(target: crate::daemon::AUDIT, ?pid, "this connection gets redacted output");
             }
@@ -104,18 +135,64 @@ impl Callers {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
 
     use super::*;
 
+    /// A made-up tree: each pid with its parent and its executable.
+    struct FakeTree(HashMap<i32, (Option<i32>, &'static str)>);
+
+    impl ProcessTree for FakeTree {
+        fn parent_of(&self, pid: i32) -> Option<i32> {
+            self.0.get(&pid).and_then(|(parent, _)| *parent)
+        }
+
+        fn executable_of(&self, pid: i32) -> Option<PathBuf> {
+            self.0.get(&pid).map(|(_, exe)| PathBuf::from(exe))
+        }
+    }
+
+    fn sujad() -> Vec<PathBuf> {
+        vec![PathBuf::from("/usr/bin/sujad")]
+    }
+
     #[test]
     fn this_process_descends_from_its_own_executable_and_not_from_sujad() {
         let pid = i32::try_from(std::process::id()).unwrap_or(i32::MAX);
-        let own = executable_of(pid).map_or_else(Vec::new, |exe| vec![exe]);
-        assert!(descends_from(pid, &own));
-        assert!(!descends_from(
-            pid,
-            &[Path::new("/usr/bin/sujad").to_path_buf()]
-        ));
+        let own = ProcTree
+            .executable_of(pid)
+            .map_or_else(Vec::new, |exe| vec![exe]);
+        assert_eq!(ancestry(pid, &own, &ProcTree), Ancestry::Descends);
+        assert_eq!(
+            ancestry(pid, &[Path::new("/usr/bin/sujad").to_path_buf()], &ProcTree),
+            Ancestry::Unrelated
+        );
+    }
+
+    #[test]
+    fn a_child_of_sujad_descends_and_a_walk_to_the_first_process_is_unrelated() {
+        let tree = FakeTree(HashMap::from([
+            (30, (Some(20), "/usr/bin/crownos-computer-use")),
+            (20, (Some(10), "/usr/bin/sujad")),
+            (10, (Some(1), "/usr/lib/systemd/systemd")),
+            (31, (Some(10), "/usr/bin/codex")),
+        ]));
+        assert_eq!(ancestry(30, &sujad(), &tree), Ancestry::Descends);
+        assert_eq!(ancestry(31, &sujad(), &tree), Ancestry::Unrelated);
+    }
+
+    #[test]
+    fn an_unreadable_parent_or_an_endless_walk_is_unknown() {
+        let unreadable = FakeTree(HashMap::from([(
+            30,
+            (None, "/usr/bin/crownos-computer-use"),
+        )]));
+        assert_eq!(ancestry(30, &sujad(), &unreadable), Ancestry::Unknown);
+        let looped = FakeTree(HashMap::from([
+            (30, (Some(40), "/usr/bin/crownos-computer-use")),
+            (40, (Some(30), "/usr/bin/bash")),
+        ]));
+        assert_eq!(ancestry(30, &sujad(), &looped), Ancestry::Unknown);
     }
 }

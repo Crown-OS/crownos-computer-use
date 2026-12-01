@@ -470,6 +470,7 @@ dependencies = [
  "crownos-config",
  "crownos-ipc",
  "crownos-protocols",
+ "crownos-redact",
  "crownos-ui-elements",
  "crownos-ui-sources",
  "crownos-window-layer",
@@ -556,6 +557,17 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-scanner",
+]
+
+[[package]]
+name = "crownos-redact"
+version = "0.1.0"
+dependencies = [
+ "crownos-ipc",
+ "regex",
+ "secrets-core",
+ "secrets-protocol",
+ "thiserror",
 ]
 
 [[package]]

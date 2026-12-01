@@ -1,0 +1,151 @@
+//! The redaction pipeline for the agents that Suja starts (see
+//! [`crate::callers`]): every text and picture they get passes the
+//! detectors and the vault match of crownos-redact. When the vault cannot
+//! be checked, they get nothing.
+
+mod picture;
+mod spans;
+
+use crownos_computer_use_protocol::WindowInfo;
+use crownos_redact::{Finding, RedactError, Redactor, is_secret_document};
+use crownos_ui_elements::{Bounds, Element};
+use crownos_window_layer::Picture;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RedactionError {
+    #[error("secrets could not be checked ({0}), so nothing is sent")]
+    Unchecked(#[from] RedactError),
+    #[error("{0} is a file that holds secrets; it is not shown to this agent")]
+    SecretDocument(String),
+    #[error(
+        "{0} has no readable text to check for secrets, so its picture is not sent to this agent; use snapshot"
+    )]
+    NoText(String),
+    #[error("{0} shows a secret that cannot be covered in its picture; use snapshot")]
+    SecretInPicture(String),
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Redaction {
+    redactor: Option<Redactor>,
+}
+
+impl Redaction {
+    /// Finds the secrets in `texts`. A lost connection to the secrets
+    /// daemon is made again once.
+    fn find(&mut self, texts: &[&str]) -> Result<Vec<Finding>, RedactError> {
+        if texts.is_empty() {
+            return Ok(Vec::new());
+        }
+        for _ in 0..2 {
+            let redactor = match self.redactor.as_mut() {
+                Some(redactor) => redactor,
+                None => self.redactor.insert(Redactor::connect()?),
+            };
+            match redactor.find(texts) {
+                Err(RedactError::Unavailable(_)) => self.redactor = None,
+                result => return result,
+            }
+        }
+        Err(RedactError::Unavailable(
+            "the secrets daemon closed the connection".into(),
+        ))
+    }
+
+    /// Replaces the secrets in the names and values of `elements`. Gives the
+    /// bounds of the elements that showed one.
+    pub(crate) fn elements(
+        &mut self,
+        elements: &mut [Element],
+    ) -> Result<Vec<Bounds>, RedactionError> {
+        let mut texts: Vec<&str> = Vec::with_capacity(elements.len() * 2);
+        for element in elements.iter() {
+            texts.push(&element.name);
+            texts.push(element.value.as_deref().unwrap_or_default());
+        }
+        let findings = self.find(&texts)?;
+        let mut secret_bounds = Vec::new();
+        for (index, element) in elements.iter_mut().enumerate() {
+            let in_name = findings.iter().filter(|f| f.text_index == index * 2);
+            let in_value = findings.iter().filter(|f| f.text_index == index * 2 + 1);
+            let (name_count, value_count) = (in_name.clone().count(), in_value.clone().count());
+            if name_count > 0 {
+                element.name = spans::replace_findings(&element.name, in_name);
+            }
+            if value_count > 0
+                && let Some(value) = element.value.as_mut()
+            {
+                *value = spans::replace_findings(value, in_value);
+            }
+            if name_count + value_count > 0 {
+                secret_bounds.push(element.bounds);
+            }
+        }
+        Ok(secret_bounds)
+    }
+
+    /// Replaces the secrets in the titles of `windows`.
+    pub(crate) fn titles(&mut self, windows: &mut [WindowInfo]) -> Result<(), RedactionError> {
+        let texts: Vec<&str> = windows.iter().map(|window| window.title.as_str()).collect();
+        let findings = self.find(&texts)?;
+        for (index, window) in windows.iter_mut().enumerate() {
+            let mut in_title = findings.iter().filter(|f| f.text_index == index).peekable();
+            if in_title.peek().is_some() {
+                window.title = spans::replace_findings(&window.title, in_title);
+            }
+        }
+        Ok(())
+    }
+
+    /// Refuses a window whose title names a file that holds secrets.
+    pub(crate) fn check_window(window: &WindowInfo) -> Result<(), RedactionError> {
+        if is_secret_document(&window.title) {
+            return Err(RedactionError::SecretDocument(window.identifier.clone()));
+        }
+        Ok(())
+    }
+
+    /// A picture can be checked only for a window that is not a secret file
+    /// and has some text.
+    fn check_readable(window: &WindowInfo, elements: &[Element]) -> Result<(), RedactionError> {
+        Self::check_window(window)?;
+        let has_text = elements
+            .iter()
+            .any(|element| !element.name.trim().is_empty() || element.value.is_some());
+        if has_text {
+            Ok(())
+        } else {
+            Err(RedactionError::NoText(window.identifier.clone()))
+        }
+    }
+
+    /// Fills the secrets of a compositor window in its `picture`, found in
+    /// its `elements`. A window with no text cannot be checked, so its
+    /// picture is refused.
+    pub(crate) fn picture(
+        &mut self,
+        window: &WindowInfo,
+        mut elements: Vec<Element>,
+        picture: &mut Picture,
+    ) -> Result<(), RedactionError> {
+        Self::check_readable(window, &elements)?;
+        let secret_bounds = self.elements(&mut elements)?;
+        picture::fill(picture, &secret_bounds, window.bounds.width)?;
+        Ok(())
+    }
+
+    /// A browser tab's picture is sent only when its page shows no secret:
+    /// its scale to the page is not known, so a box cannot be placed.
+    pub(crate) fn browser_picture(
+        &mut self,
+        window: &WindowInfo,
+        mut elements: Vec<Element>,
+    ) -> Result<(), RedactionError> {
+        Self::check_readable(window, &elements)?;
+        if self.elements(&mut elements)?.is_empty() {
+            Ok(())
+        } else {
+            Err(RedactionError::SecretInPicture(window.identifier.clone()))
+        }
+    }
+}

@@ -27,6 +27,7 @@ crownos-ipc = { path = "../crownos-ipc" }
 crownos-protocols = { path = "../crownos-protocols", features = ["client"] }
 secrets-core = { path = "../crownos-secrets-manager/crates/secrets-core" }
 secrets-protocol = { path = "../crownos-secrets-manager/crates/secrets-protocol" }
+crownos-redact = { path = "../crownos-secrets-manager/crates/redact" }
 mcp = { path = "../crownui/mcp" }
 
 anyhow = "1.0.100"

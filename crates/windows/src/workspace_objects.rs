@@ -96,7 +96,8 @@ impl WorkspaceObjects {
         }
     }
 
-    /// The change to tell the daemon, if any.
+    /// The change to tell the daemon, if any. A workspace whose `ready` comes after the
+    /// daemon stopped waiting is destroyed: nobody else knows it.
     fn on_event(
         &mut self,
         id: AgentWorkspaceId,
@@ -104,12 +105,17 @@ impl WorkspaceObjects {
     ) -> Option<WorkspaceChange> {
         match event {
             crownos_agent_workspace_v1::Event::Ready { identifier, color } => {
-                if let Some(reply) = self.waiters.remove(&id) {
-                    let _ = reply.send(Ok(AgentWorkspace {
-                        id,
-                        identifier,
-                        color,
-                    }));
+                let workspace = AgentWorkspace {
+                    id,
+                    identifier,
+                    color,
+                };
+                let delivered = self
+                    .waiters
+                    .remove(&id)
+                    .is_some_and(|reply| reply.send(Ok(workspace)).is_ok());
+                if !delivered {
+                    self.destroy(id);
                 }
                 None
             }

@@ -8,7 +8,7 @@ mod spans;
 
 use crownos_computer_use_protocol::WindowInfo;
 use crownos_redact::{Finding, RedactError, Redactor, is_secret_document};
-use crownos_ui_elements::{Bounds, Element};
+use crownos_ui_elements::{Bounds, Element, Query};
 use crownos_window_layer::Picture;
 
 #[derive(Debug, thiserror::Error)]
@@ -84,6 +84,18 @@ impl Redaction {
             }
         }
         Ok(secret_bounds)
+    }
+
+    /// The `elements` that match `query` as a redacted caller sees them. The query runs on the
+    /// redacted text, so a guessed part of a secret finds nothing.
+    pub(crate) fn find_elements(
+        &mut self,
+        elements: Vec<Element>,
+        query: &Query,
+    ) -> Result<Vec<Element>, RedactionError> {
+        matching_after(elements, query, |elements| {
+            self.elements(elements).map(|_| ())
+        })
     }
 
     /// Replaces the secrets in the titles of `windows`.
@@ -187,6 +199,17 @@ impl Redaction {
     }
 }
 
+/// The `elements` that match `query` after `redact` replaced their secrets.
+fn matching_after<E>(
+    mut elements: Vec<Element>,
+    query: &Query,
+    redact: impl FnOnce(&mut [Element]) -> Result<(), E>,
+) -> Result<Vec<Element>, E> {
+    redact(&mut elements)?;
+    elements.retain(|element| query.matches(element));
+    Ok(elements)
+}
+
 /// What an element shows: its role, its text and its place. The references and the source ids
 /// of two reads differ.
 fn same_content(before: &Element, after: &Element) -> bool {
@@ -233,6 +256,36 @@ mod tests {
             source_id: "1".to_owned(),
             depth: 0,
         }
+    }
+
+    #[test]
+    fn a_query_finds_only_what_the_redacted_text_shows() {
+        let elements = vec![
+            element("Password", Some("hunter2"), Bounds::default()),
+            element("Save", None, Bounds::default()),
+        ];
+        let hide_the_secret = |elements: &mut [Element]| {
+            for element in elements {
+                if element.value.as_deref() == Some("hunter2") {
+                    element.value = Some("<secret>".to_owned());
+                }
+            }
+            Ok::<(), RedactionError>(())
+        };
+        let query = |text: &str| Query {
+            role: None,
+            name: None,
+            text: Some(text.to_owned()),
+        };
+        let guessed = matching_after(elements.clone(), &query("hunt"), hide_the_secret);
+        assert!(guessed.is_ok_and(|found| found.is_empty()));
+        let named = matching_after(elements, &query("pass"), hide_the_secret);
+        assert_eq!(
+            named
+                .ok()
+                .and_then(|found| found.first().and_then(|element| element.value.clone())),
+            Some("<secret>".to_owned())
+        );
     }
 
     #[test]

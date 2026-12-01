@@ -218,8 +218,8 @@ impl Daemon {
         Ok(snapshot)
     }
 
-    /// Searches the stored snapshot, whose typed fields are already hidden.
-    /// `redacted` callers get the found elements with their secrets replaced.
+    /// Searches the stored snapshot, whose typed fields are already hidden. For `redacted`
+    /// callers the search runs on the elements with their secrets replaced.
     pub(crate) fn find(
         &mut self,
         identifier: &str,
@@ -229,15 +229,14 @@ impl Daemon {
         if self.typed_fields.element_access(identifier) == ReadAccess::Refused {
             return Err(DaemonError::Sensitive(identifier.to_owned()));
         }
-        let mut found: Vec<Element> = self
-            .snapshots
-            .current(&WindowHandle(identifier.to_owned()))
-            .map(|snapshot| snapshot.find(query).into_iter().cloned().collect())
-            .unwrap_or_default();
+        let Some(snapshot) = self.snapshots.current(&WindowHandle(identifier.to_owned())) else {
+            return Ok(Vec::new());
+        };
         if redacted {
-            self.redaction.elements(&mut found)?;
+            let elements = snapshot.elements.clone();
+            return Ok(self.redaction.find_elements(elements, query)?);
         }
-        Ok(found)
+        Ok(snapshot.find(query).into_iter().cloned().collect())
     }
 
     pub(crate) async fn act(

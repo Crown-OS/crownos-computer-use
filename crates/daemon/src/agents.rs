@@ -150,7 +150,7 @@ impl<Peer: Copy + Eq + Hash> Agents<Peer> {
 
 impl Agent {
     /// The state of this connection, with a stop that was already told counted as running.
-    fn untold_pause_state(&self) -> PauseState {
+    const fn untold_pause_state(&self) -> PauseState {
         match self.workspace.pause_state() {
             PauseState::Stopped if self.stop_reported => PauseState::Running,
             state => state,

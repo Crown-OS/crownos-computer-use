@@ -8,6 +8,7 @@ use atspi::proxy::accessible::{AccessibleProxy, ObjectRefExt};
 use atspi::proxy::action::ActionProxy;
 use atspi::proxy::component::ComponentProxy;
 use atspi::proxy::editable_text::EditableTextProxy;
+use atspi::proxy::text::TextProxy;
 use atspi::{AccessibilityConnection, CoordType, Interface, ObjectRefOwned, State};
 use crownos_ui_elements::{Action, Bounds, Element, ElementRef, SnapshotId, Source};
 use zbus::names::BusName;
@@ -23,6 +24,10 @@ const ROOT: &str = "/org/a11y/atspi/accessible/root";
 const NODE_BUDGET: usize = 4_000;
 const MAX_DEPTH: u8 = 40;
 const CLICK_ACTIONS: &[&str] = &["click", "press", "activate", "jump", "toggle", "do_default"];
+/// The roles whose text the snapshot reads as the value, so an agent can see what a field holds.
+const TEXT_FIELD_ROLES: &[&str] = &["entry", "text", "editbar", "combo_box", "spin_button"];
+/// The most characters of a field's text that a snapshot keeps.
+const VALUE_CHARS: i32 = 2_000;
 
 /// The a11y bus and the objects of the last tree read, so refs can be acted on.
 pub struct AtspiSource {
@@ -114,6 +119,14 @@ impl AtspiSource {
                 Vec::new()
             };
             let secure = role == "password_text";
+            let value = if !secure
+                && interfaces.contains(Interface::Text)
+                && TEXT_FIELD_ROLES.contains(&role.as_str())
+            {
+                self.text(&object).await
+            } else {
+                None
+            };
             let source_id = source_id(&object);
             elements.push(Element {
                 reference: ElementRef {
@@ -122,7 +135,7 @@ impl AtspiSource {
                 },
                 role,
                 name: proxy.name().await.unwrap_or_default(),
-                value: None,
+                value,
                 bounds,
                 actions,
                 secure,
@@ -204,6 +217,12 @@ impl AtspiSource {
             Ok(proxy) => names_of_actions(&proxy).await.unwrap_or_default(),
             Err(_) => Vec::new(),
         }
+    }
+
+    /// The text of a field, at most `VALUE_CHARS` characters.
+    async fn text(&self, object: &ObjectRefOwned) -> Option<String> {
+        let proxy = self.proxy::<TextProxy<'_>>(object).await.ok()?;
+        proxy.get_text(0, VALUE_CHARS).await.ok()
     }
 
     async fn do_action(

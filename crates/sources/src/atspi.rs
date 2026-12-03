@@ -22,7 +22,7 @@ const ROOT: &str = "/org/a11y/atspi/accessible/root";
 /// Past this a tree is a document, not a UI, and OCR or the DOM serve better.
 const NODE_BUDGET: usize = 4_000;
 const MAX_DEPTH: u8 = 40;
-const CLICK_ACTIONS: &[&str] = &["click", "press", "activate", "jump", "toggle"];
+const CLICK_ACTIONS: &[&str] = &["click", "press", "activate", "jump", "toggle", "do_default"];
 
 /// The a11y bus and the objects of the last tree read, so refs can be acted on.
 pub struct AtspiSource {
@@ -201,13 +201,7 @@ impl AtspiSource {
 
     async fn action_names(&self, object: &ObjectRefOwned) -> Vec<String> {
         match self.proxy::<ActionProxy<'_>>(object).await {
-            Ok(proxy) => proxy
-                .get_actions()
-                .await
-                .unwrap_or_default()
-                .into_iter()
-                .map(|action| snake_case(&action.name))
-                .collect(),
+            Ok(proxy) => names_of_actions(&proxy).await.unwrap_or_default(),
             Err(_) => Vec::new(),
         }
     }
@@ -218,10 +212,10 @@ impl AtspiSource {
         wanted: &[&str],
     ) -> Result<bool, SourceError> {
         let proxy = self.proxy::<ActionProxy<'_>>(object).await?;
-        let actions = proxy.get_actions().await?;
-        let index = actions
+        let names = names_of_actions(&proxy).await?;
+        let index = names
             .iter()
-            .position(|action| wanted.contains(&snake_case(&action.name).as_str()));
+            .position(|name| wanted.contains(&name.as_str()));
         match index {
             Some(index) => Ok(proxy
                 .do_action(i32::try_from(index).unwrap_or(i32::MAX))
@@ -256,10 +250,36 @@ impl AtspiSource {
     }
 }
 
+/// The names of the element's actions. Chromium lists them empty and gives each by its index.
+async fn names_of_actions(proxy: &ActionProxy<'_>) -> zbus::Result<Vec<String>> {
+    let actions = proxy.get_actions().await?;
+    let mut names = Vec::with_capacity(actions.len());
+    for (index, action) in actions.into_iter().enumerate() {
+        let name = if action.name.is_empty() {
+            let index = i32::try_from(index).unwrap_or(i32::MAX);
+            proxy.get_name(index).await.unwrap_or_default()
+        } else {
+            action.name
+        };
+        names.push(snake_case(&name));
+    }
+    Ok(names)
+}
+
 fn source_id(object: &ObjectRefOwned) -> String {
     format!(
         "{}{}",
         object.name_as_str().unwrap_or_default(),
         object.path_as_str()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CLICK_ACTIONS, snake_case};
+
+    #[test]
+    fn chromium_s_default_action_is_a_click() {
+        assert!(CLICK_ACTIONS.contains(&snake_case("doDefault").as_str()));
+    }
 }

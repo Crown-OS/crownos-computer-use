@@ -247,10 +247,20 @@ impl AtspiSource {
         self.proxy(object).await
     }
 
+    /// The element's text, or `Unsupported` when the toolkit gives no editable text, so that
+    /// the daemon types through the agent's cursor.
     async fn editable(
         &self,
         object: &ObjectRefOwned,
     ) -> Result<EditableTextProxy<'_>, SourceError> {
+        let accessible: AccessibleProxy<'_> = self.proxy(object).await?;
+        if !accessible
+            .get_interfaces()
+            .await?
+            .contains(Interface::EditableText)
+        {
+            return Err(SourceError::Unsupported("type into"));
+        }
         self.proxy(object).await
     }
 

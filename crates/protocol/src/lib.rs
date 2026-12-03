@@ -16,6 +16,10 @@ pub const PAUSED_MESSAGE: &str = "paused: the user took over";
 pub const STOPPED_MESSAGE: &str =
     "The user stopped this task. Tell the user what you finished and what is left.";
 
+/// The text of `ActOutcome::Failed` when an action needs the agent's cursor and the window is on
+/// the user's screen: an agent cursor stays on the agent's own workspace.
+pub const CURSOR_OUT_OF_REACH: &str = "this action needs your cursor, which works only on your own workspace, and the window is on the user's screen; move the window to your workspace with make_hidden, then act again";
+
 /// Where the picture of a window goes: an `fd` the caller made with memfd, which the daemon
 /// writes the PNG into and the caller reads back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,7 +7,9 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use crownos_computer_use_protocol::{ActOutcome, Screenshot, WindowInfo, WindowState};
+use crownos_computer_use_protocol::{
+    ActOutcome, CURSOR_OUT_OF_REACH, Screenshot, WindowInfo, WindowState,
+};
 use crownos_config::system::{self, BrowserEngine};
 use crownos_ipc::PeerId;
 use crownos_ui_elements::{
@@ -286,6 +288,10 @@ impl Daemon {
                 Ok(cursor) => cursor,
                 Err(outcome) => return Ok(outcome),
             };
+            if cursor.is_some() && !window.state.agent_workspace {
+                tracing::info!(target: AUDIT, agent = %agent_name, window = %identifier, "the agent cursor does not reach the window");
+                return Ok(ActOutcome::Failed(CURSOR_OUT_OF_REACH.to_owned()));
+            }
             let frames = pointer_frames(&window, &element, action, x, y);
             for frame in frames {
                 self.compositor.inject(frame, cursor)?;

@@ -239,7 +239,7 @@ impl Handler for Requests<'_> {
 
     fn make_visible(&mut self, window: String) -> Result<(), RemoteError> {
         self.check_hold()?;
-        Ok(self.daemon.make_visible(&window)?)
+        Ok(self.daemon.make_visible(self.peer, &window)?)
     }
 
     fn make_hidden(&mut self, window: String) -> Result<(), RemoteError> {

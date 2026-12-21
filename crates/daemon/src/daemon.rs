@@ -296,11 +296,12 @@ impl Daemon {
         let element = element.clone();
         let identifier = snapshot.window.0.clone();
         tracing::info!(target: AUDIT, agent = %agent_name, window = %identifier, %reference, role = %element.role, name = %element.name, action = action.name(), "act");
-        self.acting_on(peer, &identifier);
         let window = self.window(&identifier).await?;
+        self.check_target(peer, &identifier)?;
         if let Some(hold) = self.hold_now(peer)? {
             return Ok(hold.outcome());
         }
+        self.acting_on(peer, &identifier);
         let result = match self.perform(&window, &element, action).await {
             Ok(result) => result,
             Err(SourceError::Unsupported(_)) => fallback(&element),
@@ -629,6 +630,7 @@ impl Daemon {
         peer: PeerId,
         identifier: &str,
     ) -> Result<(), DaemonError> {
+        self.check_target(peer, identifier)?;
         self.acting_on(peer, identifier);
         if let Some(target) = identifier.strip_prefix(BROWSER_PREFIX) {
             let target = target.to_owned();
@@ -643,6 +645,7 @@ impl Daemon {
         peer: PeerId,
         identifier: &str,
     ) -> Result<(), DaemonError> {
+        self.check_target(peer, identifier)?;
         self.acting_on(peer, identifier);
         if let Some(target) = identifier.strip_prefix(BROWSER_PREFIX) {
             let target = target.to_owned();
@@ -660,7 +663,8 @@ impl Daemon {
         self.crownui_sources.remove(identifier);
     }
 
-    pub(crate) fn make_visible(&self, identifier: &str) -> Result<(), DaemonError> {
+    pub(crate) fn make_visible(&self, peer: PeerId, identifier: &str) -> Result<(), DaemonError> {
+        self.check_target(peer, identifier)?;
         let window = self.toplevel_of(identifier).unwrap_or(identifier);
         Ok(self.compositor.make_visible(window)?)
     }
@@ -672,6 +676,7 @@ impl Daemon {
         peer: PeerId,
         identifier: &str,
     ) -> Result<(), DaemonError> {
+        self.check_target(peer, identifier)?;
         self.forget(identifier);
         let workspace = self.own_workspace(peer)?;
         let window = self.toplevel_of(identifier).unwrap_or(identifier);

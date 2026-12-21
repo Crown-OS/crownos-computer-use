@@ -1,4 +1,4 @@
-use crownos_ui_elements::{Action, Element, Source};
+use crownos_ui_elements::{Action, Source};
 use rmcp::model::CallToolResult;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -8,6 +8,7 @@ use crate::catalog::Definition;
 use crate::observe::Observation;
 use crate::task::Task;
 use crate::tools::{daemon_failure, failure, parse, untrusted};
+use crownos_ui_elements::catalog::unique;
 
 pub(crate) const SCHEMA: &str = r#"{
  "type":"object","additionalProperties":false,"required":["action"],
@@ -70,23 +71,6 @@ impl Invocation {
             _ => return Err("Check the operation and fields in this tool's schema"),
         })
     }
-}
-
-fn unique<'a>(
-    elements: &'a [Element],
-    definition: Definition,
-    name: &str,
-) -> Result<&'a Element, &'static str> {
-    let mut matches = elements
-        .iter()
-        .filter(|e| e.name == name && definition.supports(e));
-    let element = matches
-        .next()
-        .ok_or("No matching enabled, unprotected control. Read the window again.")?;
-    if matches.next().is_some() {
-        return Err("Ambiguous label. Inspect snapshot and choose a specific ref.");
-    }
-    Ok(element)
 }
 
 impl Bridge {
@@ -174,7 +158,7 @@ impl Bridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crownos_ui_elements::{Bounds, ElementRef, SnapshotId};
+    use crownos_ui_elements::{Bounds, Element, ElementRef, SnapshotId};
 
     #[test]
     fn matching_requires_one_unprotected_control_of_the_right_source() {

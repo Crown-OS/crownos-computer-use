@@ -7,6 +7,7 @@
 //! is told so instead of clicking where something else now is.
 
 mod action;
+pub mod catalog;
 mod element;
 mod find;
 mod refs;

@@ -623,7 +623,7 @@ impl ServerHandler for Bridge {
             catalog
                 .tools
                 .iter()
-                .map(|(name, def)| def.tool(name.clone())),
+                .map(|(name, def)| crate::catalog::tool(*def, name.clone())),
         );
         Ok(ListToolsResult::with_all_items(tools))
     }

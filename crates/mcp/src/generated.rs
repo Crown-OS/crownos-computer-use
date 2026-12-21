@@ -67,7 +67,7 @@ impl Invocation {
                     .ok_or("Supply nonempty text")?
                     .clone(),
             }),
-            Operation::Highlight if definition.source == Source::Browser => Some(Action::Highlight),
+            Operation::Highlight => Some(Action::Highlight),
             _ => return Err("Check the operation and fields in this tool's schema"),
         })
     }
@@ -203,7 +203,7 @@ mod tests {
         };
         for bad in [
             json!({"name":"", "window":"1"}),
-            json!({"name":"Save","window":"1","operation":"highlight"}),
+            json!({"name":"Save","window":"1","operation":"highlight","text":"no"}),
             json!({"name":"Save","window":"1","operation":"type_text","text":"abc"}),
             json!({"name":"Save","window":"1","operation":"activate","text":"abc"}),
         ] {

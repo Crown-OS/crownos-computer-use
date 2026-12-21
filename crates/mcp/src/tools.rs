@@ -60,7 +60,7 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ),
     (
         "act",
-        "For guidance in the agent browser, highlight draws a five-second outline without clicking. clear_highlight removes it early. Use a fresh unambiguous ref. Optional observe reads the expected next state after a single action. If that check fails, inspect the result before any further action. Actions include {\"action\":\"click\"}, double_click, hover, focus, {\"action\":\"type_text\",\"text\":...}, {\"action\":\"press_key\",\"keybind\":\"Ctrl+A\"}, {\"action\":\"scroll\",\"dx\":0,\"dy\":120}, {\"action\":\"set_value\",\"value\":...}.",
+        "For guidance use highlight on a focused native control or an agent browser control. The brief outline sends no input. clear_highlight removes it early. Use a fresh unambiguous ref. Optional observe reads the expected next state after a single action. If that check fails, inspect the result before any further action. Actions include {\"action\":\"click\"}, double_click, hover, focus, {\"action\":\"type_text\",\"text\":...}, {\"action\":\"press_key\",\"keybind\":\"Ctrl+A\"}, {\"action\":\"scroll\",\"dx\":0,\"dy\":120}, {\"action\":\"set_value\",\"value\":...}.",
         r#"{"type":"object","properties":{"ref":{"type":"string"},"action":{"type":"object"}},"required":["ref","action"]}"#,
     ),
     (

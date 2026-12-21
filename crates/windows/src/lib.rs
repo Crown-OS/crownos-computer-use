@@ -97,6 +97,12 @@ pub(crate) enum Command {
     ),
     SetTask(AgentWorkspaceId, String),
     ActingOn(AgentWorkspaceId, String),
+    Highlight(
+        AgentWorkspaceId,
+        String,
+        crownos_ui_elements::Bounds,
+        Reply<Result<(), WaylandError>>,
+    ),
     FinishTask(AgentWorkspaceId),
     DestroyAgentWorkspace(AgentWorkspaceId),
     Screenshot(String, Reply<Result<Picture, WaylandError>>),
@@ -330,6 +336,18 @@ impl Compositor {
     ) -> Result<(), WaylandError> {
         self.worker
             .send(Command::ActingOn(workspace, identifier.to_owned()))
+    }
+
+    /// # Errors
+    ///
+    /// Fails if the workspace is gone or the compositor lacks native guidance.
+    pub fn highlight(
+        &self,
+        workspace: AgentWorkspaceId,
+        window: &str,
+        bounds: crownos_ui_elements::Bounds,
+    ) -> Result<(), WaylandError> {
+        self.ask(|reply| Command::Highlight(workspace, window.to_owned(), bounds, reply))?
     }
 
     /// The user's hold on `workspace` now: the compositor's events that came before this call

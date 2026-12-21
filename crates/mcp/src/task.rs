@@ -48,7 +48,7 @@ impl Task {
     pub(crate) async fn permit(&mut self, highlight: bool) -> Result<(), &'static str> {
         if self.mode == Mode::Guide && !highlight {
             return Err(
-                "Guide mode allows reads and browser highlights only. Change to operate only if the user requests an edit.",
+                "Guide mode allows reads and highlights only. Change to operate only if the user requests an edit.",
             );
         }
         if !self.interval.is_zero()

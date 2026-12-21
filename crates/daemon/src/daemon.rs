@@ -290,9 +290,6 @@ impl Daemon {
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
         let guidance = matches!(action, Action::Highlight | Action::ClearHighlight);
-        if guidance && element.source != Source::Browser {
-            return Ok(ActOutcome::Failed("Highlight is available only in the agent browser. Explain the control from the snapshot.".into()));
-        }
         if element.secure && action.types() {
             tracing::warn!(target: AUDIT, agent = %agent_name, %reference, "refused to type into a secure element");
             return Ok(ActOutcome::Secure);
@@ -314,6 +311,26 @@ impl Daemon {
         }
         if let Some(hold) = self.hold_now(peer)? {
             return Ok(hold.outcome());
+        }
+        if guidance && element.source != Source::Browser {
+            let Some(id) = self.agents.get(peer).and_then(|agent| agent.workspace.id()) else {
+                return Ok(ActOutcome::Failed(
+                    "Begin a task before requesting guidance.".into(),
+                ));
+            };
+            let bounds = if matches!(action, Action::ClearHighlight) {
+                Bounds::default()
+            } else if private
+                || !window.state.activated
+                || element.bounds.is_empty()
+                || element.secure
+            {
+                return Ok(ActOutcome::Failed("Use a focused, visible control with known bounds. Explain its position without changing focus.".into()));
+            } else {
+                element.bounds
+            };
+            self.compositor.highlight(id, &identifier, bounds)?;
+            return Ok(ActOutcome::Done);
         }
         if matches!(action, Action::BackgroundType { .. })
             && (element.value.as_deref().is_some_and(|v| !v.is_empty())

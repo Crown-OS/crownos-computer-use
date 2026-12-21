@@ -1,4 +1,3 @@
-use crownos_ui_elements::Source;
 pub(crate) use crownos_ui_elements::catalog::{Catalog, Definition};
 use rmcp::model::Tool;
 use serde_json::{Map, Value, json};
@@ -12,9 +11,7 @@ pub(crate) fn tool(definition: Definition, name: String) -> Tool {
             "activate"
         },
     ];
-    if definition.source == Source::Browser {
-        operations.push("highlight");
-    }
+    operations.push("highlight");
     let mut properties = Map::from_iter([
         ("window".into(), json!({"type":"string","minLength":1})),
         (

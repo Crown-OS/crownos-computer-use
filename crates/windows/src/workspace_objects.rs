@@ -17,7 +17,7 @@ use crate::util::protocol_text::protocol_text;
 use crate::workspace_holds::WorkspaceHolds;
 use crate::{Reply, WindowEvent};
 
-const MANAGER_VERSION: std::ops::RangeInclusive<u32> = 1..=1;
+const MANAGER_VERSION: std::ops::RangeInclusive<u32> = 1..=2;
 const AGENT_FALLBACK: &str = "Agent";
 
 pub(crate) type WorkspaceReply = Reply<Result<AgentWorkspace, WaylandError>>;
@@ -88,6 +88,24 @@ impl WorkspaceObjects {
         if let Some(object) = self.objects.get(&id) {
             object.acting_on(window);
         }
+    }
+
+    pub(crate) fn highlight(
+        &self,
+        id: AgentWorkspaceId,
+        window: String,
+        bounds: crownos_ui_elements::Bounds,
+    ) -> Result<(), WaylandError> {
+        use wayland_client::Proxy;
+        let object = self
+            .objects
+            .get(&id)
+            .ok_or(WaylandError::WorkspaceRefused)?;
+        if object.version() < 2 {
+            return Err(WaylandError::Missing("native control highlights"));
+        }
+        object.highlight(window, bounds.x, bounds.y, bounds.width, bounds.height);
+        Ok(())
     }
 
     pub(crate) fn finish(&self, id: AgentWorkspaceId) {

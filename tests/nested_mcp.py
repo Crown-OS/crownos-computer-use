@@ -284,6 +284,17 @@ def check_accessibility(agent):
     assert result["data"]["value_matches"]
     assert agent.call(field, window=second, name="Message", operation="type_text", text="More")["isError"]
     assert not agent.call("observe", window=first, text="Résumé")["data"]["matches"]
+    if os.environ.get("TEST_NATIVE_GUIDE"):
+        assert agent.call(button, window=second, name="Done", operation="highlight")["isError"]
+        assert agent.call("make_visible", window=second)["on_user_workspace"]
+        assert agent.call("focus", window=second)["ok"]
+        wait_for(lambda: any(w["identifier"] == second and w["state"]["activated"]
+                             for w in agent.call("list_windows")["data"]["windows"]))
+        mark = agent.call(button, window=second, name="Done", operation="highlight")
+        assert mark.get("ok"), mark
+        location = agent.call(button, window=second, name="Done")
+        assert agent.call("act", ref=location["data"]["ref"], action={"action": "clear_highlight"})["ok"]
+        print("Native guidance requests passed")
     print("AT-SPI bounds, window isolation, semantic button and text actions passed")
 
 

@@ -392,6 +392,9 @@ impl WorkerState for Layer {
             }
             Command::SetTask(workspace, task) => self.workspaces.set_task(workspace, &task),
             Command::ActingOn(workspace, window) => self.workspaces.acting_on(workspace, window),
+            Command::Highlight(id, window, bounds, reply) => {
+                let _ = reply.send(self.workspaces.highlight(id, window, bounds));
+            }
             Command::FinishTask(workspace) => self.workspaces.finish(workspace),
             Command::DestroyAgentWorkspace(workspace) => self.workspaces.destroy(workspace),
             Command::Screenshot(identifier, reply) => {

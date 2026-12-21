@@ -344,7 +344,7 @@ impl Daemon {
                 None => Err(SourceError::Gone),
             },
             Source::Atspi => match &mut self.atspi {
-                Some(atspi) => atspi.act(element, action).await,
+                Some(atspi) => atspi.act_in(&window.identifier, element, action).await,
                 None => Err(SourceError::Gone),
             },
             Source::Ocr => Ok(fallback(element)),
@@ -384,7 +384,19 @@ impl Daemon {
                     self.atspi = Some(AtspiSource::connect().await?);
                 }
                 let atspi = self.atspi.as_mut().ok_or(SourceError::Gone)?;
-                Ok((Source::Atspi, atspi.elements(pid).await?))
+                let multiple = self
+                    .compositor
+                    .windows()?
+                    .iter()
+                    .filter(|candidate| candidate.pid == window.pid)
+                    .count()
+                    > 1;
+                Ok((
+                    Source::Atspi,
+                    atspi
+                        .window_elements(pid, &window.identifier, &window.title, multiple)
+                        .await?,
+                ))
             }
         }
     }
@@ -661,6 +673,9 @@ impl Daemon {
         self.snapshots.forget(&WindowHandle(identifier.to_owned()));
         self.typed_fields.forget_window(identifier);
         self.crownui_sources.remove(identifier);
+        if let Some(atspi) = &mut self.atspi {
+            atspi.forget(identifier);
+        }
     }
 
     pub(crate) fn make_visible(&self, peer: PeerId, identifier: &str) -> Result<(), DaemonError> {

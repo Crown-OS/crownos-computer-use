@@ -9,7 +9,7 @@ use atspi::proxy::action::ActionProxy;
 use atspi::proxy::component::ComponentProxy;
 use atspi::proxy::editable_text::EditableTextProxy;
 use atspi::proxy::text::TextProxy;
-use atspi::{AccessibilityConnection, CoordType, Interface, ObjectRefOwned, State};
+use atspi::{AccessibilityConnection, CoordType, Interface, ObjectRefOwned, Role, State};
 use crownos_ui_elements::{Action, Bounds, Element, ElementRef, SnapshotId, Source};
 use zbus::names::BusName;
 use zbus::proxy::CacheProperties;
@@ -25,14 +25,21 @@ const NODE_BUDGET: usize = 4_000;
 const MAX_DEPTH: u8 = 40;
 const CLICK_ACTIONS: &[&str] = &["click", "press", "activate", "jump", "toggle", "do_default"];
 /// The roles whose text the snapshot reads as the value, so an agent can see what a field holds.
-const TEXT_FIELD_ROLES: &[&str] = &["entry", "text", "editbar", "combo_box", "spin_button"];
+const TEXT_FIELD_ROLES: &[&str] = &[
+    "entry",
+    "text_box",
+    "text",
+    "editbar",
+    "combo_box",
+    "spin_button",
+];
 /// The most characters of a field's text that a snapshot keeps.
 const VALUE_CHARS: i32 = 2_000;
 
-/// The a11y bus and the objects of the last tree read, so refs can be acted on.
+/// Keep an object map per window so a read in another window preserves current refs.
 pub struct AtspiSource {
     connection: AccessibilityConnection,
-    objects: HashMap<String, ObjectRefOwned>,
+    objects: HashMap<String, HashMap<String, ObjectRefOwned>>,
 }
 
 impl std::fmt::Debug for AtspiSource {
@@ -67,6 +74,22 @@ impl AtspiSource {
     ///
     /// Fails when no application on the bus belongs to `pid`.
     pub async fn elements(&mut self, pid: u32) -> Result<Vec<Element>, SourceError> {
+        self.window_elements(pid, "", "", false).await
+    }
+
+    /// Read a single accessible top level and preserve the object maps for other windows.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a window cannot be distinguished from its siblings.
+    pub async fn window_elements(
+        &mut self,
+        pid: u32,
+        window: &str,
+        title: &str,
+        multiple: bool,
+    ) -> Result<Vec<Element>, SourceError> {
+        self.forget(window);
         let connection = self.connection.connection();
         let root = AccessibleProxy::builder(connection)
             .destination(REGISTRY)?
@@ -92,9 +115,26 @@ impl AtspiSource {
         let application = application.ok_or_else(|| {
             SourceError::Atspi(format!("no accessible application belongs to pid {pid}"))
         })?;
-        self.objects.clear();
+        let root = if window.is_empty() {
+            application
+        } else {
+            let children = application
+                .as_accessible_proxy(connection)
+                .await?
+                .get_children()
+                .await?;
+            let mut titles = Vec::with_capacity(children.len());
+            for child in &children {
+                titles.push(child.as_accessible_proxy(connection).await?.name().await?);
+            }
+            let index = select_window(&titles, title, multiple).ok_or_else(|| SourceError::Atspi(
+                "Cannot identify one accessible window. Check its title and close duplicate windows.".into()
+            ))?;
+            children.into_iter().nth(index).ok_or(SourceError::Gone)?
+        };
+        let mut objects = HashMap::new();
         let mut elements = Vec::new();
-        let mut queue = VecDeque::from([(application, 0u8)]);
+        let mut queue = VecDeque::from([(root, u8::from(!window.is_empty()))]);
         while let Some((object, depth)) = queue.pop_front() {
             if elements.len() >= NODE_BUDGET {
                 break;
@@ -113,12 +153,27 @@ impl AtspiSource {
             } else {
                 Bounds::default()
             };
-            let actions = if interfaces.contains(Interface::Action) {
+            let enabled = state.contains(State::Visible)
+                && state.contains(State::Showing)
+                && state.contains(State::Sensitive);
+            let mut actions = if enabled && interfaces.contains(Interface::Action) {
                 self.action_names(&object).await
             } else {
                 Vec::new()
             };
-            let secure = role == "password_text";
+            // GTK can report "text box" for a password entry. The numeric role distinguishes it.
+            let secure = role == "password_text"
+                || ((interfaces.contains(Interface::EditableText)
+                    || TEXT_FIELD_ROLES.contains(&role.as_str()))
+                    && proxy.get_role().await? == Role::PasswordText);
+            if enabled
+                && !secure
+                && !state.contains(State::ReadOnly)
+                && interfaces.contains(Interface::EditableText)
+                && state.contains(State::Editable)
+            {
+                actions.push("type_text".to_owned());
+            }
             let value = if !secure
                 && interfaces.contains(Interface::Text)
                 && TEXT_FIELD_ROLES.contains(&role.as_str())
@@ -133,7 +188,7 @@ impl AtspiSource {
                     snapshot: SnapshotId(0),
                     index: 0,
                 },
-                role,
+                role: if secure { "password_text".into() } else { role },
                 name: proxy.name().await.unwrap_or_default(),
                 value,
                 bounds,
@@ -143,14 +198,19 @@ impl AtspiSource {
                 source_id: source_id.clone(),
                 depth,
             });
-            self.objects.insert(source_id, object.clone());
+            objects.insert(source_id, object.clone());
             if depth < MAX_DEPTH {
                 for child in proxy.get_children().await.unwrap_or_default() {
                     queue.push_back((child, depth + 1));
                 }
             }
         }
+        self.objects.insert(window.to_owned(), objects);
         Ok(elements)
+    }
+
+    pub fn forget(&mut self, window: &str) {
+        self.objects.remove(window);
     }
 
     /// # Errors
@@ -161,9 +221,22 @@ impl AtspiSource {
         element: &Element,
         action: &Action,
     ) -> Result<ActResult, SourceError> {
+        self.act_in("", element, action).await
+    }
+
+    /// # Errors
+    ///
+    /// Fails if the object left this window or the application refuses the operation.
+    pub async fn act_in(
+        &mut self,
+        window: &str,
+        element: &Element,
+        action: &Action,
+    ) -> Result<ActResult, SourceError> {
         let object = self
             .objects
-            .get(&element.source_id)
+            .get(window)
+            .and_then(|objects| objects.get(&element.source_id))
             .cloned()
             .ok_or(SourceError::Gone)?;
         let (x, y) = element.bounds.center();
@@ -303,9 +376,32 @@ fn source_id(object: &ObjectRefOwned) -> String {
     )
 }
 
+fn select_window(titles: &[String], title: &str, multiple: bool) -> Option<usize> {
+    if !multiple && titles.len() == 1 {
+        return Some(0);
+    }
+    let mut matches = titles
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| !title.is_empty() && *candidate == title);
+    let (index, _) = matches.next()?;
+    matches.next().is_none().then_some(index)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CLICK_ACTIONS, snake_case};
+
+    #[test]
+    fn window_selection_refuses_ambiguous_or_missing_titles() {
+        let titles = ["A".to_owned(), "B".to_owned(), "B".to_owned()];
+        assert_eq!(super::select_window(&titles, "A", true), Some(0));
+        assert_eq!(super::select_window(&titles, "B", true), None);
+        assert_eq!(super::select_window(&titles, "", false), None);
+        assert_eq!(super::select_window(&["A".into()], "B", true), None);
+        assert_eq!(super::select_window(&["A".into()], "", false), Some(0));
+        assert_eq!(super::select_window(&[], "B", false), None);
+    }
 
     #[test]
     fn chromium_s_default_action_is_a_click() {

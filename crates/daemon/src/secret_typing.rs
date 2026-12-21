@@ -54,8 +54,8 @@ impl Daemon {
             return Ok(report(SecretTyping::NotSecure, None));
         }
         tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %reference, secret = %name, window = %field.window, "type secret");
-        self.acting_on(peer, &field.window);
-        self.type_into_fields(&[&field], Typing::Secret(name)).await
+        self.type_into_fields(peer, &[&field], Typing::Secret(name))
+            .await
     }
 
     pub(crate) async fn fill_login(
@@ -84,8 +84,8 @@ impl Daemon {
             return Ok(report(SecretTyping::NotSecure, None));
         }
         tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %username_reference, %password_reference, username = %username, password = %password, window = %username_field.window, "fill login");
-        self.acting_on(peer, &username_field.window);
         self.type_into_fields(
+            peer,
             &[&username_field, &password_field],
             Typing::Login { username, password },
         )
@@ -106,6 +106,9 @@ impl Daemon {
             Ok(reference) => reference,
             Err(error) => return Ok(Err(ActOutcome::Failed(error.to_string()))),
         };
+        if let Err(outcome) = agent.check_ref(reference) {
+            return Ok(Err(outcome));
+        }
         match self.snapshots.resolve(reference) {
             Ok((snapshot, element)) => Ok(Ok(SecretField {
                 window: snapshot.window.0.clone(),
@@ -120,12 +123,18 @@ impl Daemon {
     /// before the request goes out, so no read shows it from then on.
     async fn type_into_fields(
         &mut self,
+        peer: PeerId,
         fields: &[&SecretField],
         typing: Typing,
     ) -> Result<ActOutcome, DaemonError> {
         let Some(field) = fields.first().copied() else {
             return Ok(report(SecretTyping::NotSecure, None));
         };
+        self.check_target(peer, &field.window)?;
+        if let Some(hold) = self.hold_now(peer)? {
+            return Ok(hold.outcome());
+        }
+        self.acting_on(peer, &field.window);
         let target = match self.typing_target(field).await? {
             Ok(target) => target,
             Err(outcome) => return Ok(report(outcome, None)),
@@ -139,6 +148,9 @@ impl Daemon {
             ),
             None => None,
         };
+        if let Some(hold) = self.hold_now(peer)? {
+            return Ok(hold.outcome());
+        }
         for typed in fields {
             self.typed_fields.remember(TypedField {
                 view: typed.window.clone(),

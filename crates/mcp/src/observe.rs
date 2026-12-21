@@ -114,7 +114,14 @@ impl Observation {
             let matches = snapshot.find(&self.query);
             let remaining = self.wait.saturating_sub(started.elapsed());
             if !matches.is_empty() || remaining.is_zero() {
-                let result = self.result(&snapshot, &matches, started.elapsed());
+                let mut result = self.result(&snapshot, &matches, started.elapsed());
+                let mut catalog = bridge.catalog.lock().await;
+                if catalog.automatic
+                    && let Some(fields) = result.as_object_mut()
+                {
+                    fields.insert("tools".into(), json!(catalog.discover(&snapshot.elements)));
+                    fields.insert("persistent".into(), json!(catalog.persistent()));
+                }
                 return Ok(result);
             }
             sleep(delay.min(remaining)).await;

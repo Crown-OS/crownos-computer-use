@@ -6,6 +6,8 @@
 mod action_argument;
 mod agent_name;
 mod bridge;
+mod catalog;
+mod generated;
 mod observe;
 mod task;
 mod tools;

@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
+use tokio::task::JoinHandle;
 
 use serde_json::json;
 use tokio::process::{Child, Command};
@@ -29,7 +31,8 @@ pub fn default_profile_dir() -> PathBuf {
 #[derive(Debug)]
 pub struct Browser {
     child: Child,
-    client: CdpClient,
+    client: Arc<CdpClient>,
+    highlight: Mutex<HashMap<String, JoinHandle<()>>>,
     sessions: Mutex<HashMap<String, String>>,
 }
 
@@ -76,13 +79,35 @@ impl Browser {
         client.send("Target.getTargets", json!({}), None).await?;
         Ok(Self {
             child,
-            client,
+            client: Arc::new(client),
+            highlight: Mutex::default(),
             sessions: Mutex::new(HashMap::new()),
         })
     }
 
-    pub(super) const fn client(&self) -> &CdpClient {
+    pub(super) fn client(&self) -> &CdpClient {
         &self.client
+    }
+
+    pub(super) async fn highlight(
+        &self,
+        session: String,
+        node: Option<u64>,
+    ) -> Result<(), SourceError> {
+        let mut current = self.highlight.lock().await;
+        current.retain(|_, timer| !timer.is_finished());
+        if let Some(node) = node {
+            let timer =
+                super::highlight::show(Arc::clone(&self.client), session.clone(), node).await?;
+            if let Some(previous) = current.insert(session, timer) {
+                previous.abort();
+            }
+        } else if let Some(timer) = current.get(&session) {
+            super::highlight::hide(&self.client, &session).await?;
+            timer.abort();
+            current.remove(&session);
+        }
+        Ok(())
     }
 
     /// The browser's process id. The launcher shell `exec`s the browser, so this is the

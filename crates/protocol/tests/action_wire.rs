@@ -8,6 +8,8 @@ fn every_action_crosses_the_daemon_socket() -> Result<(), postcard::Error> {
         Action::Click,
         Action::DoubleClick,
         Action::Hover,
+        Action::Highlight,
+        Action::ClearHighlight,
         Action::Focus,
         Action::TypeText {
             text: "hello".to_owned(),

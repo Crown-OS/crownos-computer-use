@@ -17,12 +17,17 @@ pub enum Action {
     PressKey { keybind: String },
     Scroll { dx: f64, dy: f64 },
     SetValue { value: String },
+    Highlight,
+    ClearHighlight,
 }
 
 impl Action {
     /// Whether the action puts text into the element.
     pub const fn types(&self) -> bool {
-        matches!(self, Self::TypeText { .. } | Self::SetValue { .. })
+        matches!(
+            self,
+            Self::TypeText { .. } | Self::SetValue { .. }
+        )
     }
 
     pub const fn name(&self) -> &'static str {
@@ -35,6 +40,8 @@ impl Action {
             Self::PressKey { .. } => "press_key",
             Self::Scroll { .. } => "scroll",
             Self::SetValue { .. } => "set_value",
+            Self::Highlight => "highlight",
+            Self::ClearHighlight => "clear_highlight",
         }
     }
 }

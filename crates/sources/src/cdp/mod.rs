@@ -10,6 +10,7 @@
 mod browser;
 mod client;
 mod focus_check;
+mod highlight;
 mod keys;
 mod page_state;
 mod pipe;
@@ -173,6 +174,8 @@ impl Browser {
                 let point = self.center(&session, node).await?;
                 self.mouse(&session, "mouseMoved", point, 0, "none").await?;
             }
+            Action::Highlight => self.highlight(session, Some(node)).await?,
+            Action::ClearHighlight => self.highlight(session, None).await?,
             Action::Focus => self.focus(&session, node).await?,
             Action::TypeText { text } => {
                 self.focus(&session, node).await?;

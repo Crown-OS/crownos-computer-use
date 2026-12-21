@@ -96,6 +96,8 @@ struct States {
     secure: bool,
     #[serde(default)]
     offscreen: bool,
+    #[serde(default)]
+    disabled: bool,
 }
 
 impl CrownUiSource {
@@ -193,7 +195,12 @@ fn error_text(result: &CallToolResult) -> String {
 
 fn action_json(action: &Action) -> Value {
     match action {
-        Action::Click | Action::DoubleClick | Action::Hover | Action::Focus => {
+        Action::Click
+        | Action::DoubleClick
+        | Action::Hover
+        | Action::Focus
+        | Action::Highlight
+        | Action::ClearHighlight => {
             json!({ "action": action.name() })
         }
         Action::TypeText { text } | Action::SetValue { value: text } => {
@@ -239,6 +246,7 @@ fn element(node: &Node, depth: u8) -> Element {
         actions: node
             .actions
             .iter()
+            .filter(|_| !node.states.disabled)
             .map(|action| snake_case(action))
             .collect(),
         secure: node.states.secure,

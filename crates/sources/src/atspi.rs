@@ -270,6 +270,9 @@ impl AtspiSource {
             Action::DoubleClick | Action::Hover | Action::Scroll { .. } => {
                 Ok(ActResult::NeedsPointer { x, y })
             }
+            Action::Highlight | Action::ClearHighlight => {
+                Err(SourceError::Unsupported("highlight"))
+            }
             Action::PressKey { .. } => Err(SourceError::Unsupported("press a key on")),
         }
     }

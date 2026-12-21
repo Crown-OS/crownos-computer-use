@@ -4,10 +4,10 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::path::Path;
-use crate::util::keyboard;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use crate::util::keyboard;
 use crownos_computer_use_protocol::{
     ActOutcome, CURSOR_OUT_OF_REACH, Screenshot, WindowInfo, WindowState,
 };
@@ -289,6 +289,10 @@ impl Daemon {
             }
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
+        let guidance = matches!(action, Action::Highlight | Action::ClearHighlight);
+        if guidance && element.source != Source::Browser {
+            return Ok(ActOutcome::Failed("Highlight is available only in the agent browser. Explain the control from the snapshot.".into()));
+        }
         if element.secure && action.types() {
             tracing::warn!(target: AUDIT, agent = %agent_name, %reference, "refused to type into a secure element");
             return Ok(ActOutcome::Secure);
@@ -304,11 +308,11 @@ impl Daemon {
         self.acting_on(peer, &identifier);
         let result = match self.perform(&window, &element, action).await {
             Ok(result) => result,
-            Err(SourceError::Unsupported(_)) => fallback(&element),
+            Err(SourceError::Unsupported(_)) if !guidance => fallback(&element),
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
         if let ActResult::NeedsPointer { x, y } = result {
-            if element.bounds.is_empty() {
+            if guidance || element.bounds.is_empty() {
                 return Ok(ActOutcome::Failed(
                     "No semantic action or reliable pointer target. Read the control again.".into(),
                 ));
@@ -703,12 +707,12 @@ impl Daemon {
     ) -> Result<(), DaemonError> {
         self.check_target(peer, identifier)?;
         let workspace = self.own_workspace(peer)?;
-        self.snapshots.forget(&WindowHandle(identifier.to_owned()));
         let window = self.toplevel_of(identifier).unwrap_or(identifier);
         match workspace {
             Some(workspace) => self.compositor.move_to_workspace(window, &workspace)?,
             None => self.compositor.make_hidden(window)?,
         }
+        self.snapshots.forget(&WindowHandle(identifier.to_owned()));
         Ok(())
     }
 
@@ -785,6 +789,9 @@ fn pointer_frames(
         Action::Click | Action::Focus => vec![click(BTN_LEFT)],
         Action::DoubleClick => vec![click(BTN_LEFT), click(BTN_LEFT)],
         Action::Hover => vec![move_to],
+        Action::Highlight | Action::ClearHighlight => {
+            return Err("Only browser elements support highlights");
+        }
         Action::Scroll { dx, dy } => vec![
             move_to,
             InputFrame {

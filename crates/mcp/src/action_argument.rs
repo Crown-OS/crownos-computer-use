@@ -12,10 +12,21 @@ pub(crate) enum ActionArgument {
     DoubleClick,
     Hover,
     Focus,
-    TypeText { text: String },
-    PressKey { keybind: String },
-    Scroll { dx: f64, dy: f64 },
-    SetValue { value: String },
+    TypeText {
+        text: String,
+    },
+    PressKey {
+        keybind: String,
+    },
+    Scroll {
+        dx: f64,
+        dy: f64,
+    },
+    SetValue {
+        value: String,
+    },
+    Highlight,
+    ClearHighlight,
 }
 
 #[cfg(test)]

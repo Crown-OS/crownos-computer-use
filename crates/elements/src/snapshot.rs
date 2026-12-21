@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -53,23 +53,29 @@ impl Snapshot {
 pub enum ResolveError {
     #[error("{0} is stale: the window was snapshotted again as @s{1}; read it and retry")]
     Stale(ElementRef, u32),
-    #[error("{0} names no snapshot this daemon took")]
+    #[error("{0} is unknown or expired. Read the window again")]
     Unknown(ElementRef),
     #[error("{0} is not an element of its snapshot")]
     NoSuchElement(ElementRef),
 }
 
-/// The latest snapshot of every window. Taking a new one of a window retires the old one, so
-/// its refs resolve to a stale-ref error that names the replacement.
+const RETIRED_LIMIT: usize = 256;
+
+/// Keep the latest tree for each window and enough history to explain recent stale refs.
 #[derive(Debug, Default)]
 pub struct SnapshotStore {
     next: u32,
     current: HashMap<WindowHandle, Snapshot>,
-    /// Every snapshot ever taken, so a retired ref is told what replaced it.
+    retired: VecDeque<SnapshotId>,
     windows: HashMap<SnapshotId, WindowHandle>,
 }
 
 impl SnapshotStore {
+    /// The latest issued ID, or zero before the first snapshot.
+    pub const fn last_id(&self) -> SnapshotId {
+        SnapshotId(self.next)
+    }
+
     /// Numbers `elements` as a new snapshot of `window` and makes it the current one.
     pub fn take(
         &mut self,
@@ -84,6 +90,14 @@ impl SnapshotStore {
                 snapshot: id,
                 index,
             };
+        }
+        if let Some(previous) = self.current.get(&window) {
+            self.retired.push_back(previous.id);
+            if self.retired.len() > RETIRED_LIMIT
+                && let Some(expired) = self.retired.pop_front()
+            {
+                self.windows.remove(&expired);
+            }
         }
         self.windows.insert(id, window.clone());
         let snapshot = Snapshot {
@@ -155,6 +169,36 @@ mod tests {
 
     fn window(name: &str) -> WindowHandle {
         WindowHandle(name.to_owned())
+    }
+
+    #[test]
+    fn polling_bounds_history_and_keeps_other_windows_live() {
+        let mut store = SnapshotStore::default();
+        let mut read = |name| {
+            store
+                .take(
+                    window(name),
+                    Source::CrownUi,
+                    vec![element("button", "Save", None, &[])],
+                )
+                .elements[0]
+                .reference
+        };
+        let live = read("a");
+        let expired = read("b");
+        for _ in 0..RETIRED_LIMIT {
+            read("b");
+        }
+        let recent = read("b");
+        let latest = read("b");
+        assert_eq!(store.windows.len(), RETIRED_LIMIT + 2);
+        assert!(store.resolve(live).is_ok());
+        assert!(store.resolve(latest).is_ok());
+        assert_eq!(store.resolve(expired), Err(ResolveError::Unknown(expired)));
+        assert_eq!(
+            store.resolve(recent),
+            Err(ResolveError::Stale(recent, latest.snapshot.0))
+        );
     }
 
     #[test]

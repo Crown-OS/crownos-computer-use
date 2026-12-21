@@ -652,8 +652,11 @@ impl Dispatch<CrownosAgentCursorV1, CursorId> for Layer {
     ) {
         match event {
             crownos_agent_cursor_v1::Event::Created { .. } => {
-                if let Some(reply) = state.cursor_waiters.remove(id) {
-                    let _ = reply.send(Ok(*id));
+                if let Some(reply) = state.cursor_waiters.remove(id)
+                    && reply.send(Ok(*id)).is_err()
+                    && let Some(unclaimed) = state.cursors.remove(id)
+                {
+                    unclaimed.destroy();
                 }
             }
             crownos_agent_cursor_v1::Event::Revoked { reason } => {

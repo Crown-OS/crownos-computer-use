@@ -82,14 +82,13 @@ pub(crate) enum Command {
     /// Answers once the compositor's events that came before it are handled.
     Sync(Reply<Result<(), WaylandError>>),
     Windows(Reply<Vec<WindowInfo>>),
-    Focus(String),
-    Close(String),
-    MakeVisible(String),
-    MakeHidden(String),
-    MoveToWorkspace(String, String),
-    SetRectangle(String, (i32, i32, i32, i32)),
+    Window(String, WindowAction, Reply<Result<(), WaylandError>>),
     AgentWorkspace(Reply<String>),
-    Inject(InputFrame, Option<CursorId>),
+    Inject(
+        InputFrame,
+        Option<CursorId>,
+        Reply<Result<(), WaylandError>>,
+    ),
     CreateCursor(CursorPlace, Reply<Result<CursorId, WaylandError>>),
     DestroyCursor(CursorId),
     CreateAgentWorkspace(
@@ -101,6 +100,16 @@ pub(crate) enum Command {
     FinishTask(AgentWorkspaceId),
     DestroyAgentWorkspace(AgentWorkspaceId),
     Screenshot(String, Reply<Result<Picture, WaylandError>>),
+}
+
+#[derive(Debug)]
+pub(crate) enum WindowAction {
+    Focus,
+    Close,
+    MakeVisible,
+    MakeHidden,
+    MoveToWorkspace(String),
+    SetRectangle(i32, i32, i32, i32),
 }
 
 /// Where a new agent cursor works.
@@ -179,55 +188,60 @@ impl Compositor {
         self.ask(Command::Windows)
     }
 
+    fn window_action(&self, identifier: &str, action: WindowAction) -> Result<(), WaylandError> {
+        self.ask(|reply| Command::Window(identifier.to_owned(), action, reply))?
+    }
+
     /// # Errors
     ///
-    /// Fails once the connection is gone.
+    /// Fails if the connection or the controlled window is gone.
     pub fn focus(&self, identifier: &str) -> Result<(), WaylandError> {
-        self.worker.send(Command::Focus(identifier.to_owned()))
+        self.window_action(identifier, WindowAction::Focus)
     }
 
     /// # Errors
     ///
-    /// Fails once the connection is gone.
+    /// Fails if the connection or the controlled window is gone.
     pub fn close(&self, identifier: &str) -> Result<(), WaylandError> {
-        self.worker.send(Command::Close(identifier.to_owned()))
+        self.window_action(identifier, WindowAction::Close)
     }
 
     /// # Errors
     ///
-    /// Fails once the connection is gone.
+    /// Fails if the connection or the controlled window is gone.
     pub fn make_visible(&self, identifier: &str) -> Result<(), WaylandError> {
-        self.worker
-            .send(Command::MakeVisible(identifier.to_owned()))
+        self.window_action(identifier, WindowAction::MakeVisible)
     }
 
     /// # Errors
     ///
-    /// Fails once the connection is gone.
+    /// Fails if the connection or the controlled window is gone.
     pub fn make_hidden(&self, identifier: &str) -> Result<(), WaylandError> {
-        self.worker.send(Command::MakeHidden(identifier.to_owned()))
+        self.window_action(identifier, WindowAction::MakeHidden)
     }
 
     /// # Errors
     ///
-    /// Fails once the connection is gone.
+    /// Fails if the connection or the controlled window is gone.
     pub fn move_to_workspace(&self, identifier: &str, workspace: &str) -> Result<(), WaylandError> {
-        self.worker.send(Command::MoveToWorkspace(
-            identifier.to_owned(),
-            workspace.to_owned(),
-        ))
+        self.window_action(
+            identifier,
+            WindowAction::MoveToWorkspace(workspace.to_owned()),
+        )
     }
 
     /// # Errors
     ///
-    /// Fails once the connection is gone.
+    /// Fails if the connection or the controlled window is gone.
     pub fn set_rectangle(
         &self,
         identifier: &str,
         rectangle: (i32, i32, i32, i32),
     ) -> Result<(), WaylandError> {
-        self.worker
-            .send(Command::SetRectangle(identifier.to_owned(), rectangle))
+        self.window_action(
+            identifier,
+            WindowAction::SetRectangle(rectangle.0, rectangle.1, rectangle.2, rectangle.3),
+        )
     }
 
     /// The agent workspace's identifier, empty when the compositor has none.
@@ -245,7 +259,7 @@ impl Compositor {
     ///
     /// Fails once the connection is gone.
     pub fn inject(&self, frame: InputFrame, cursor: Option<CursorId>) -> Result<(), WaylandError> {
-        self.worker.send(Command::Inject(frame, cursor))
+        self.ask(|reply| Command::Inject(frame, cursor, reply))?
     }
 
     /// A cursor of the agent's own on the shared agent output, when the compositor offers them.

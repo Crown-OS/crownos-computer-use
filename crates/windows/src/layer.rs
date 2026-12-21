@@ -48,7 +48,7 @@ use crate::util::protocol_text::protocol_text;
 use crate::worker::WorkerState;
 use crate::workspace_holds::WorkspaceHolds;
 use crate::workspace_objects::WorkspaceObjects;
-use crate::{Capabilities, Command, CursorPlace, Reply, WindowEvent};
+use crate::{Capabilities, Command, CursorPlace, Reply, WindowAction, WindowEvent};
 
 /// Handles live until the daemon stops; no object is destroyed before then.
 const ANY_VERSION: std::ops::RangeInclusive<u32> = 1..=1;
@@ -201,23 +201,16 @@ impl Layer {
 
     /// Input for an agent cursor that the compositor revoked is dropped. It never goes to the
     /// user's pointer.
-    fn inject(&self, frame: &InputFrame, cursor: Option<CursorId>) {
-        match cursor {
-            Some(id) => match self.cursors.get(&id) {
-                Some(cursor) => inject_through_cursor(cursor, frame),
-                None => {
-                    tracing::warn!(cursor = ?id, "the agent cursor is revoked, so its input is dropped")
-                }
-            },
-            None => self.inject_through_injector(frame),
+    fn inject(&self, frame: &InputFrame, cursor: Option<CursorId>) -> Result<(), WaylandError> {
+        if let Some(id) = cursor {
+            let cursor = self.cursors.get(&id).ok_or(WaylandError::CursorRefused)?;
+            inject_through_cursor(cursor, frame);
+            return Ok(());
         }
-    }
-
-    fn inject_through_injector(&self, frame: &InputFrame) {
-        let Some(injector) = &self.injector else {
-            tracing::warn!("no input path: the compositor offers no input injector");
-            return;
-        };
+        let injector = self
+            .injector
+            .as_ref()
+            .ok_or(WaylandError::Missing("crownos_input_injector_v1"))?;
         for event in &frame.events {
             match event {
                 InputEvent::PointerMotion { dx, dy } => injector.pointer_motion(*dx, *dy),
@@ -244,6 +237,7 @@ impl Layer {
         let micros = u64::from(frame.time_ms) * 1000;
         #[allow(clippy::cast_possible_truncation, reason = "the halves are the split")]
         injector.frame((micros >> 32) as u32, micros as u32);
+        Ok(())
     }
 
     /// A cursor in the agent workspace when the compositor knows `create_cursor_in`, else a
@@ -353,35 +347,23 @@ impl WorkerState for Layer {
             Command::Windows(reply) => {
                 let _ = reply.send(self.windows());
             }
-            Command::Focus(identifier) => {
-                if let Some(window) = self.window_object(&identifier) {
-                    window.focus();
-                }
-            }
-            Command::Close(identifier) => {
-                if let Some(window) = self.window_object(&identifier) {
-                    window.close();
-                }
-            }
-            Command::MakeVisible(identifier) => {
-                if let Some(window) = self.window_object(&identifier) {
-                    window.make_visible();
-                }
-            }
-            Command::MakeHidden(identifier) => {
-                if let Some(window) = self.window_object(&identifier) {
-                    window.make_hidden();
-                }
-            }
-            Command::MoveToWorkspace(identifier, workspace) => {
-                if let Some(window) = self.window_object(&identifier) {
-                    window.move_to_workspace(workspace);
-                }
-            }
-            Command::SetRectangle(identifier, (x, y, width, height)) => {
-                if let Some(window) = self.window_object(&identifier) {
-                    window.set_rectangle(x, y, width, height);
-                }
+            Command::Window(identifier, action, reply) => {
+                let result = self
+                    .window_object(&identifier)
+                    .ok_or(WaylandError::NoSuchWindow(identifier))
+                    .map(|window| match action {
+                        WindowAction::Focus => window.focus(),
+                        WindowAction::Close => window.close(),
+                        WindowAction::MakeVisible => window.make_visible(),
+                        WindowAction::MakeHidden => window.make_hidden(),
+                        WindowAction::MoveToWorkspace(workspace) => {
+                            window.move_to_workspace(workspace)
+                        }
+                        WindowAction::SetRectangle(x, y, width, height) => {
+                            window.set_rectangle(x, y, width, height)
+                        }
+                    });
+                let _ = reply.send(result);
             }
             Command::AgentWorkspace(reply) => match (&self.agent_workspace, &self.control) {
                 (Some(workspace), _) => {
@@ -395,7 +377,9 @@ impl WorkerState for Layer {
                     let _ = reply.send(String::new());
                 }
             },
-            Command::Inject(frame, cursor) => self.inject(&frame, cursor),
+            Command::Inject(frame, cursor, reply) => {
+                let _ = reply.send(self.inject(&frame, cursor));
+            }
             Command::CreateCursor(place, reply) => self.create_cursor(place, reply, queue),
             Command::DestroyCursor(id) => {
                 self.cursor_waiters.remove(&id);

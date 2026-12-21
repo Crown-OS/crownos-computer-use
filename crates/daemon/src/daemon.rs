@@ -445,7 +445,7 @@ impl Daemon {
         policy: RedactionPolicy,
     ) -> Result<WindowInfo, DaemonError> {
         self.running_browser().await?;
-        let workspace = self.own_workspace_or_shared(peer)?;
+        let workspace = self.own_workspace(peer)?;
         let before = self.browser_toplevels()?;
         let browser = self.running_browser().await?;
         let app_id = browser.choice.app_id();
@@ -636,7 +636,7 @@ impl Daemon {
         identifier: &str,
     ) -> Result<(), DaemonError> {
         self.forget(identifier);
-        let workspace = self.own_workspace_or_shared(peer)?;
+        let workspace = self.own_workspace(peer)?;
         let window = self.toplevel_of(identifier).unwrap_or(identifier);
         match workspace {
             Some(workspace) => self.compositor.move_to_workspace(window, &workspace)?,
@@ -657,7 +657,7 @@ impl Daemon {
             .ok_or_else(|| std::io::Error::other("an empty command"))?;
         let workspace = if headless {
             Some(
-                self.own_workspace_or_shared(peer)?
+                self.own_workspace(peer)?
                     .unwrap_or_else(|| SHARED_AGENT_WORKSPACE.to_owned()),
             )
         } else {

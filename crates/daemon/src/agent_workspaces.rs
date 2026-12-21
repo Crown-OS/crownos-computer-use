@@ -158,21 +158,9 @@ impl Daemon {
         Ok(Some(identifier))
     }
 
-    /// As `own_workspace`, but when the compositor cannot make the workspace the answer is
-    /// `None`, so that the request uses the shared agent output.
-    pub(crate) fn own_workspace_or_shared(
-        &mut self,
-        peer: PeerId,
-    ) -> Result<Option<String>, DaemonError> {
-        match self.own_workspace(peer) {
-            Err(DaemonError::Compositor(_)) => Ok(None),
-            other => other,
-        }
-    }
-
     /// `agent_workspace`: the caller's own workspace, or the shared one of an older compositor.
     pub(crate) fn agent_workspace(&mut self, peer: PeerId) -> Result<String, DaemonError> {
-        match self.own_workspace_or_shared(peer)? {
+        match self.own_workspace(peer)? {
             Some(identifier) => Ok(identifier),
             None => Ok(self.compositor.agent_workspace()?),
         }
@@ -200,7 +188,7 @@ impl Daemon {
             }
             CursorState::None => {}
         }
-        let workspace = match self.own_workspace_or_shared(peer) {
+        let workspace = match self.own_workspace(peer) {
             Ok(workspace) => workspace,
             Err(DaemonError::Held(hold)) => return Err(hold.outcome()),
             Err(error) => return Err(failed(error)),

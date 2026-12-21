@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::path::Path;
+use crate::util::keyboard;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,6 @@ use crownos_ui_sources::atspi::AtspiSource;
 use crownos_ui_sources::cdp::{Browser, Tab, default_profile_dir};
 use crownos_ui_sources::crownui::{CrownUiApps, CrownUiSource};
 use crownos_ui_sources::{ActResult, SourceError};
-use crownos_window_layer::util::keymap;
 use crownos_window_layer::{BTN_LEFT, BTN_RIGHT, Capabilities, Compositor, InputEvent, InputFrame};
 
 use crate::agent_workspaces::SHARED_AGENT_WORKSPACE;
@@ -308,15 +308,25 @@ impl Daemon {
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
         if let ActResult::NeedsPointer { x, y } = result {
+            if element.bounds.is_empty() {
+                return Ok(ActOutcome::Failed(
+                    "No semantic action or reliable pointer target. Read the control again.".into(),
+                ));
+            }
+            let frames = match pointer_frames(&window, action, x, y) {
+                Ok(frames) => frames,
+                Err(message) => return Ok(ActOutcome::Failed(message.into())),
+            };
+            if self.capabilities.agent_cursor && !window.state.agent_workspace {
+                return Ok(ActOutcome::Failed(CURSOR_OUT_OF_REACH.to_owned()));
+            }
+            if let Some(hold) = self.hold_now(peer)? {
+                return Ok(hold.outcome());
+            }
             let cursor = match self.pointer_of(peer) {
                 Ok(cursor) => cursor,
                 Err(outcome) => return Ok(outcome),
             };
-            if cursor.is_some() && !window.state.agent_workspace {
-                tracing::info!(target: AUDIT, agent = %agent_name, window = %identifier, "the agent cursor does not reach the window");
-                return Ok(ActOutcome::Failed(CURSOR_OUT_OF_REACH.to_owned()));
-            }
-            let frames = pointer_frames(&window, &element, action, x, y);
             for frame in frames {
                 self.compositor.inject(frame, cursor)?;
             }
@@ -753,11 +763,10 @@ const fn fallback(element: &Element) -> ActResult {
 /// a point on its output.
 fn pointer_frames(
     window: &WindowInfo,
-    element: &Element,
     action: &Action,
     x: i32,
     y: i32,
-) -> Vec<InputFrame> {
+) -> Result<Vec<InputFrame>, &'static str> {
     let output = (!window.output.is_empty()).then(|| window.output.clone());
     let point = (
         f64::from(window.bounds.x + x),
@@ -772,7 +781,7 @@ fn pointer_frames(
         }],
         time_ms: 0,
     };
-    match action {
+    Ok(match action {
         Action::Click | Action::Focus => vec![click(BTN_LEFT)],
         Action::DoubleClick => vec![click(BTN_LEFT), click(BTN_LEFT)],
         Action::Hover => vec![move_to],
@@ -792,71 +801,26 @@ fn pointer_frames(
                 time_ms: 0,
             },
         ],
-        Action::TypeText { text } | Action::SetValue { value: text } => vec![
+        Action::TypeText { text } => vec![
             click(BTN_LEFT),
             InputFrame {
-                events: keymap::type_text(text),
+                events: keyboard::text_events(text).ok_or(
+                    "The fallback keyboard cannot type this text exactly. No keys were sent.",
+                )?,
                 time_ms: 0,
             },
         ],
-        Action::PressKey { keybind } => {
-            let _ = element;
-            keybind_frames(keybind)
-                .into_iter()
-                .map(|events| InputFrame { events, time_ms: 0 })
-                .collect()
+        Action::SetValue { .. } => {
+            return Err(
+                "This control cannot replace a value directly. Check the field and use a supported edit.",
+            );
         }
-    }
-}
-
-const KEY_LEFTCTRL: u32 = 29;
-const KEY_LEFTALT: u32 = 56;
-const KEY_LEFTSHIFT: u32 = 42;
-const KEY_LEFTMETA: u32 = 125;
-
-fn keybind_frames(keybind: &str) -> Vec<Vec<InputEvent>> {
-    let mut modifiers = Vec::new();
-    let mut key = None;
-    for part in keybind.split('+').map(str::trim) {
-        match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "control" => modifiers.push(KEY_LEFTCTRL),
-            "alt" => modifiers.push(KEY_LEFTALT),
-            "shift" => modifiers.push(KEY_LEFTSHIFT),
-            "super" | "meta" => modifiers.push(KEY_LEFTMETA),
-            "enter" | "return" => key = Some(28),
-            "tab" => key = Some(15),
-            "escape" | "esc" => key = Some(1),
-            "backspace" => key = Some(14),
-            "delete" => key = Some(111),
-            "up" => key = Some(103),
-            "down" => key = Some(108),
-            "left" => key = Some(105),
-            "right" => key = Some(106),
-            other => {
-                key = other
-                    .chars()
-                    .next()
-                    .and_then(keymap::key_for)
-                    .map(|(code, _)| code);
-            }
-        }
-    }
-    let Some(key) = key else {
-        return Vec::new();
-    };
-    let press = |code| InputEvent::Key {
-        code,
-        pressed: true,
-    };
-    let release = |code| InputEvent::Key {
-        code,
-        pressed: false,
-    };
-    let mut events: Vec<InputEvent> = modifiers.iter().map(|code| press(*code)).collect();
-    events.push(press(key));
-    events.push(release(key));
-    events.extend(modifiers.iter().rev().map(|code| release(*code)));
-    vec![events]
+        Action::PressKey { keybind } => vec![InputFrame {
+            events: keyboard::chord_events(keybind)
+                .ok_or("Unsupported key combination. No keys were sent.")?,
+            time_ms: 0,
+        }],
+    })
 }
 
 fn tab_window(tab: Tab, app_id: &str) -> WindowInfo {

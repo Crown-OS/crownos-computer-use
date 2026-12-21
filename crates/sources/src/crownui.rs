@@ -195,6 +195,8 @@ fn error_text(result: &CallToolResult) -> String {
 
 fn action_json(action: &Action) -> Value {
     match action {
+        Action::BackgroundActivate => json!({"action":"click"}),
+        Action::BackgroundType { text } => json!({"action":"type_text", "text":text}),
         Action::Click
         | Action::DoubleClick
         | Action::Hover

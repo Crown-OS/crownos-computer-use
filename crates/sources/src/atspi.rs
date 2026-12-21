@@ -239,8 +239,55 @@ impl AtspiSource {
             .and_then(|objects| objects.get(&element.source_id))
             .cloned()
             .ok_or(SourceError::Gone)?;
+        if matches!(
+            action,
+            Action::BackgroundActivate | Action::BackgroundType { .. }
+        ) {
+            let proxy = object
+                .as_accessible_proxy(self.connection.connection())
+                .await?;
+            let state = proxy.get_state().await?;
+            if !state.contains(State::Showing)
+                || !state.contains(State::Visible)
+                || !state.contains(State::Sensitive)
+                || proxy.get_role().await? == Role::PasswordText
+                || (action.types()
+                    && (!state.contains(State::Editable) || state.contains(State::ReadOnly)))
+            {
+                return Err(SourceError::Unsupported("edit or activate"));
+            }
+        }
         let (x, y) = element.bounds.center();
         match action {
+            Action::BackgroundActivate => {
+                if self.do_action(&object, CLICK_ACTIONS).await? {
+                    Ok(ActResult::Done)
+                } else {
+                    Err(SourceError::Unsupported("activate"))
+                }
+            }
+            Action::BackgroundType { text } => {
+                let length = i32::try_from(text.chars().count())
+                    .map_err(|_| SourceError::Unsupported("insert text in"))?;
+                let position = self
+                    .proxy::<TextProxy<'_>>(&object)
+                    .await?
+                    .character_count()
+                    .await?;
+                if position != 0 {
+                    return Err(SourceError::Unsupported("insert into a nonempty field in"));
+                }
+                if self
+                    .editable(&object)
+                    .await?
+                    .insert_text(0, text, length)
+                    .await?
+                {
+                    Ok(ActResult::Done)
+                } else {
+                    Err(SourceError::Unsupported("insert text in"))
+                }
+            }
             Action::Click => {
                 if self.do_action(&object, CLICK_ACTIONS).await? {
                     return Ok(ActResult::Done);

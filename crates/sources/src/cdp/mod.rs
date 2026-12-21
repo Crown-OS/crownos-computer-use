@@ -14,6 +14,7 @@ mod highlight;
 mod keys;
 mod page_state;
 mod pipe;
+mod semantic;
 mod tree;
 
 use base64::Engine as _;
@@ -161,6 +162,10 @@ impl Browser {
             .parse()
             .map_err(|_| SourceError::Unsupported("act on"))?;
         match action {
+            Action::BackgroundActivate => self.activate(&session, node).await?,
+            Action::BackgroundType { text } => {
+                self.insert_into(&session, node, text).await?;
+            }
             Action::Click => {
                 let point = self.center(&session, node).await?;
                 self.click(&session, point, 1).await?;

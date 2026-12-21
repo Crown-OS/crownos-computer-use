@@ -27,6 +27,12 @@ pub(crate) enum ActionArgument {
     },
     Highlight,
     ClearHighlight,
+    #[serde(skip)]
+    BackgroundActivate,
+    #[serde(skip)]
+    BackgroundType {
+        text: String,
+    },
 }
 
 #[cfg(test)]

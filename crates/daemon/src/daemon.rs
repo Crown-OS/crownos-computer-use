@@ -301,18 +301,36 @@ impl Daemon {
         let identifier = snapshot.window.0.clone();
         tracing::info!(target: AUDIT, agent = %agent_name, window = %identifier, %reference, role = %element.role, name = %element.name, action = action.name(), "act");
         let window = self.window(&identifier).await?;
-        self.check_target(peer, &identifier)?;
+        let private = self.check_target(peer, &identifier)?;
+        let background = matches!(
+            action,
+            Action::BackgroundActivate | Action::BackgroundType { .. }
+        );
+        if background && (!private || element.secure || element.source == Source::Ocr) {
+            return Ok(ActOutcome::Failed(
+                "Use an unprotected control on your own private workspace for background actions."
+                    .into(),
+            ));
+        }
         if let Some(hold) = self.hold_now(peer)? {
             return Ok(hold.outcome());
+        }
+        if matches!(action, Action::BackgroundType { .. })
+            && (element.value.as_deref().is_some_and(|v| !v.is_empty())
+                || (element.source == Source::CrownUi && element.value.is_none()))
+        {
+            return Ok(ActOutcome::Failed(
+                "Generated typing requires a known empty field.".into(),
+            ));
         }
         self.acting_on(peer, &identifier);
         let result = match self.perform(&window, &element, action).await {
             Ok(result) => result,
-            Err(SourceError::Unsupported(_)) if !guidance => fallback(&element),
+            Err(SourceError::Unsupported(_)) if !guidance && !background => fallback(&element),
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
         if let ActResult::NeedsPointer { x, y } = result {
-            if guidance || element.bounds.is_empty() {
+            if background || guidance || element.bounds.is_empty() {
                 return Ok(ActOutcome::Failed(
                     "No semantic action or reliable pointer target. Read the control again.".into(),
                 ));
@@ -789,6 +807,9 @@ fn pointer_frames(
         Action::Click | Action::Focus => vec![click(BTN_LEFT)],
         Action::DoubleClick => vec![click(BTN_LEFT), click(BTN_LEFT)],
         Action::Hover => vec![move_to],
+        Action::BackgroundActivate | Action::BackgroundType { .. } => {
+            return Err("Background input requires a semantic control");
+        }
         Action::Highlight | Action::ClearHighlight => {
             return Err("Only browser elements support highlights");
         }

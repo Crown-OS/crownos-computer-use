@@ -34,6 +34,8 @@ const EDITABLE: &[&str] = &[
 struct DomFacts {
     bounds: Bounds,
     secure: bool,
+    native_activation: bool,
+    editable: bool,
 }
 
 pub(super) fn elements(ax: &Value, dom: &Value) -> Vec<Element> {
@@ -77,10 +79,22 @@ fn element(node: &Value, depth: u8, facts: &HashMap<u64, DomFacts>) -> Element {
     let dom = backend.and_then(|id| facts.get(&id));
     let secure = dom.is_some_and(|facts| facts.secure);
     let mut actions = Vec::new();
-    if CLICKABLE.contains(&role.as_str()) {
+    let flag = |property: &str| {
+        node["properties"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["name"] == property && entry["value"]["value"] == true)
+    };
+    let enabled = !flag("disabled") && !flag("hidden") && dom.is_some_and(|d| !d.bounds.is_empty());
+    if enabled && dom.is_some_and(|d| d.native_activation) && CLICKABLE.contains(&role.as_str()) {
         actions.push("click".to_owned());
     }
-    if EDITABLE.contains(&role.as_str()) {
+    if enabled
+        && !flag("readonly")
+        && dom.is_some_and(|d| d.editable)
+        && EDITABLE.contains(&role.as_str())
+    {
         actions.extend(["focus".to_owned(), "type_text".to_owned()]);
     }
     Element {
@@ -168,7 +182,32 @@ fn dom_facts(dom: &Value) -> HashMap<u64, DomFacts> {
                 width.round() as i32,
                 height.round() as i32,
             );
-            facts.insert(backend, DomFacts { bounds, secure });
+            let tag = names.get(node_index).copied().flatten().unwrap_or_default();
+            let attribute = |key: &str| {
+                attributes
+                    .get(node_index)
+                    .copied()
+                    .flatten()?
+                    .chunks_exact(2)
+                    .find(|pair| string(&pair[0]) == Some(key))
+                    .and_then(|pair| string(&pair[1]))
+            };
+            let input_type = attribute("type").unwrap_or("text").to_ascii_lowercase();
+            let native_activation = matches!(tag, "BUTTON" | "SUMMARY")
+                || (tag == "A" && attribute("href").is_some())
+                || (tag == "INPUT" && matches!(input_type.as_str(), "checkbox" | "radio"));
+            let editable = tag == "TEXTAREA"
+                || (tag == "INPUT"
+                    && matches!(input_type.as_str(), "text" | "url" | "tel" | "search"));
+            facts.insert(
+                backend,
+                DomFacts {
+                    bounds,
+                    secure,
+                    native_activation,
+                    editable,
+                },
+            );
         }
     }
     facts

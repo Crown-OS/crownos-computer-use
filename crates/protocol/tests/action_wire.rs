@@ -10,6 +10,10 @@ fn every_action_crosses_the_daemon_socket() -> Result<(), postcard::Error> {
         Action::Hover,
         Action::Highlight,
         Action::ClearHighlight,
+        Action::BackgroundActivate,
+        Action::BackgroundType {
+            text: "test".into(),
+        },
         Action::Focus,
         Action::TypeText {
             text: "hello".to_owned(),

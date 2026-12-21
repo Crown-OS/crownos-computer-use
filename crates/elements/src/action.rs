@@ -19,6 +19,8 @@ pub enum Action {
     SetValue { value: String },
     Highlight,
     ClearHighlight,
+    BackgroundActivate,
+    BackgroundType { text: String },
 }
 
 impl Action {
@@ -26,7 +28,7 @@ impl Action {
     pub const fn types(&self) -> bool {
         matches!(
             self,
-            Self::TypeText { .. } | Self::SetValue { .. }
+            Self::TypeText { .. } | Self::SetValue { .. } | Self::BackgroundType { .. }
         )
     }
 
@@ -42,6 +44,8 @@ impl Action {
             Self::SetValue { .. } => "set_value",
             Self::Highlight => "highlight",
             Self::ClearHighlight => "clear_highlight",
+            Self::BackgroundActivate => "background_activate",
+            Self::BackgroundType { .. } => "background_type",
         }
     }
 }

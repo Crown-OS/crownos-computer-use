@@ -14,6 +14,7 @@ mod server;
 mod typed_fields;
 mod util;
 mod workspace_state;
+mod workspace_target;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

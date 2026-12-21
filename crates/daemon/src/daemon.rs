@@ -44,6 +44,12 @@ const NEW_WINDOW_POLL: Duration = Duration::from_millis(50);
 pub(crate) enum DaemonError {
     #[error("say hello first")]
     NoHello,
+    #[error("the target belongs to another workspace. Choose a window on your own workspace")]
+    OtherWorkspace,
+    #[error(
+        "the browser tab opened but its workspace could not be confirmed. Inspect list_windows before continuing"
+    )]
+    PlacementUnknown,
     #[error(transparent)]
     AlreadyIntroduced(#[from] crate::agents::AlreadyIntroduced),
     #[error("{}", .0.message())]
@@ -158,16 +164,26 @@ impl Daemon {
         let mut windows = self.compositor.windows()?;
         if let Some(browser) = &self.browser {
             let app_id = browser.choice.app_id();
-            windows.extend(
-                browser
-                    .handle
-                    .tabs()
-                    .await?
-                    .into_iter()
-                    .map(|tab| tab_window(tab, app_id)),
-            );
+            for tab in browser.handle.tabs().await? {
+                let mut info = tab_window(tab, app_id);
+                self.place_tab(&mut info, &windows);
+                windows.push(info);
+            }
         }
         Ok(windows)
+    }
+
+    fn place_tab(&self, tab: &mut WindowInfo, windows: &[WindowInfo]) {
+        if let Some(id) = self.toplevel_of(&tab.identifier)
+            && let Some(window) = windows
+                .iter()
+                .find(|w| w.identifier == id && !w.browser_tab)
+        {
+            tab.output.clone_from(&window.output);
+            tab.workspace.clone_from(&window.workspace);
+            tab.state = window.state;
+            tab.bounds = window.bounds;
+        }
     }
 
     /// The windows as callers of `policy` see them: for a redacted caller, secrets in titles
@@ -184,8 +200,12 @@ impl Daemon {
     }
 
     pub(crate) async fn window(&mut self, identifier: &str) -> Result<WindowInfo, DaemonError> {
-        self.list_windows()
-            .await?
+        let windows = if identifier.starts_with(BROWSER_PREFIX) {
+            self.list_windows().await?
+        } else {
+            self.compositor.windows()?
+        };
+        windows
             .into_iter()
             .find(|window| window.identifier == identifier)
             .ok_or_else(|| DaemonError::NoSuchWindow(identifier.to_owned()))
@@ -447,18 +467,22 @@ impl Daemon {
         url: &str,
         policy: RedactionPolicy,
     ) -> Result<WindowInfo, DaemonError> {
-        self.running_browser().await?;
         let workspace = self.own_workspace(peer)?;
+        if workspace.is_some() && !self.capabilities.window_control {
+            return Err(crownos_window_layer::WaylandError::Missing("window control").into());
+        }
+        self.running_browser().await?;
         let before = self.browser_toplevels()?;
         let browser = self.running_browser().await?;
         let app_id = browser.choice.app_id();
         let tab = browser.handle.open_in_new_window(url).await?;
         tracing::info!(target: AUDIT, agent = %self.agents.name(peer), target = %tab.target_id, workspace = ?workspace, "open url");
         if let Some(workspace) = workspace {
-            self.move_new_browser_windows(&before, &tab.target_id, &workspace)
+            self.move_new_browser_window(peer, &before, &tab.target_id, &workspace)
                 .await?;
         }
         let mut window = tab_window(tab, app_id);
+        self.place_tab(&mut window, &self.compositor.windows()?);
         if policy == RedactionPolicy::Required {
             self.redaction.titles(std::slice::from_mut(&mut window))?;
         }
@@ -479,18 +503,13 @@ impl Daemon {
             .collect())
     }
 
-    /// Moves each agent browser window that is not in `before` to `workspace`. The browser opens
-    /// no window of its own (`--no-startup-window`), so one new window is the tab's window. When
-    /// a page opened another window at the same time, the tab is not tied to either.
-    async fn move_new_browser_windows(
+    async fn move_new_browser_window(
         &mut self,
+        peer: PeerId,
         before: &[String],
         target_id: &str,
         workspace: &str,
     ) -> Result<(), DaemonError> {
-        if !self.capabilities.window_control {
-            return Ok(());
-        }
         let deadline = Instant::now() + NEW_WINDOW_WAIT;
         let opened = loop {
             let opened: Vec<String> = self
@@ -503,20 +522,35 @@ impl Daemon {
             }
             tokio::time::sleep(NEW_WINDOW_POLL).await;
         };
-        for window in &opened {
-            self.compositor.move_to_workspace(window, workspace)?;
+        let [window] = opened.as_slice() else {
+            return Err(DaemonError::PlacementUnknown);
+        };
+        if let Some(hold) = self.hold_now(peer)? {
+            return Err(match hold {
+                Hold::Stopped => DaemonError::Held(hold),
+                Hold::Paused => DaemonError::PlacementUnknown,
+            });
         }
-        match opened.as_slice() {
-            [] => {
-                tracing::warn!(%target_id, "the new browser window did not map, so it stays where the browser put it")
-            }
-            [window] => {
+        self.compositor.move_to_workspace(window, workspace)?;
+        loop {
+            if self.compositor.windows()?.iter().any(|candidate| {
+                candidate.identifier == *window
+                    && candidate.state.agent_workspace
+                    && crate::workspace_target::same_workspace(
+                        Some(workspace),
+                        &candidate.output,
+                        &candidate.workspace,
+                    )
+            }) {
                 self.tab_windows
                     .insert(target_id.to_owned(), window.clone());
+                return Ok(());
             }
-            _ => {}
+            if Instant::now() >= deadline {
+                return Err(DaemonError::PlacementUnknown);
+            }
+            tokio::time::sleep(NEW_WINDOW_POLL).await;
         }
-        Ok(())
     }
 
     /// The compositor window of `identifier`: the window itself, or for a browser tab the

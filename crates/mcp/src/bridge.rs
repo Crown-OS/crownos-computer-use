@@ -23,6 +23,7 @@ const PAUSE_POLL: Duration = Duration::from_secs(1);
 pub struct Bridge {
     client: Mutex<Option<AsyncClient>>,
     pub(crate) catalog: Mutex<crate::catalog::Catalog>,
+    pub(crate) profile: Option<String>,
     pub(crate) task: Mutex<crate::task::Task>,
     agent: OnceLock<String>,
     agent_pid: u32,
@@ -53,11 +54,27 @@ impl Bridge {
     pub fn new(agent: Option<String>, agent_pid: u32) -> Self {
         Self {
             client: Mutex::new(None),
+            profile: None,
             task: Mutex::default(),
             catalog: Mutex::default(),
             agent: agent.map_or_else(OnceLock::new, OnceLock::from),
             agent_pid,
         }
+    }
+
+    pub(crate) fn permits(&self, name: &str) -> bool {
+        self.profile.as_ref().is_none_or(|tool| {
+            name == tool
+                || matches!(
+                    name,
+                    "begin_task"
+                        | "end_task"
+                        | "list_windows"
+                        | "observe"
+                        | "open_url"
+                        | "make_visible"
+                )
+        })
     }
 
     pub(crate) fn agent(&self) -> &str {

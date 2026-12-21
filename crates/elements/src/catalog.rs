@@ -109,6 +109,15 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// A standalone profile has no mutable disk catalog.
+    pub fn single(name: &str) -> Option<Self> {
+        let entry = Definition::all().find(|(candidate, _)| candidate == name)?;
+        Some(Self {
+            tools: BTreeMap::from([entry]),
+            ..Self::default()
+        })
+    }
+
     pub fn load(agent: &str) -> Self {
         if agent.is_empty() || agent.len() > 100 {
             return Self::default();

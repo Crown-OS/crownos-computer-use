@@ -32,7 +32,11 @@ enum Command {
     /// Run the daemon (the default).
     Serve,
     /// Speak MCP on stdin and stdout for one agent, forwarding to the daemon.
-    Mcp,
+    Mcp {
+        /// Expose one generated control type and its task tools.
+        #[arg(long)]
+        tool: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -47,14 +51,14 @@ async fn main() -> Result<()> {
                 .init();
             server::run().await
         }
-        Command::Mcp => {
+        Command::Mcp { tool } => {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
                 )
                 .with_writer(std::io::stderr)
                 .init();
-            crownos_computer_use_mcp::run_stdio().await
+            crownos_computer_use_mcp::serve_profile(tool).await
         }
     }
 }

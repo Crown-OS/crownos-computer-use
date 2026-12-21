@@ -12,10 +12,10 @@ use crownos_ui_elements::catalog::unique;
 
 pub(crate) const SCHEMA: &str = r#"{
  "type":"object","additionalProperties":false,"required":["action"],
- "properties":{"action":{"type":"string","enum":["generate","auto","list","remove"]},
+ "properties":{"action":{"type":"string","enum":["generate","auto","list","remove","export"]},
  "enabled":{"type":"boolean","description":"Required for auto. Discover tools during observe for this bridge."},
  "window":{"type":"string","description":"Required for generate. Read a fresh tree."},
- "tool":{"type":"string","description":"Required for remove."}}
+ "tool":{"type":"string","description":"Required for remove or export."}}
 }"#;
 
 #[derive(Deserialize)]
@@ -25,6 +25,7 @@ enum Config {
     Auto { enabled: bool },
     List,
     Remove { tool: String },
+    Export { tool: String },
 }
 
 #[derive(Default, Deserialize, PartialEq, Eq)]
@@ -93,6 +94,12 @@ impl Bridge {
             Config::List => {
                 let catalog = self.catalog.lock().await;
                 json!({"tools":catalog.tools.keys().collect::<Vec<_>>(), "automatic":catalog.automatic,"persistent":catalog.persistent()})
+            }
+            Config::Export { tool } => {
+                if !self.catalog.lock().await.tools.contains_key(&tool) {
+                    return Err(failure("Generate this tool before exporting its profile."));
+                }
+                json!({"mcpServers":{(tool.clone()):{"command":"crownos-computer-use","args":["mcp","--tool",tool]}}})
             }
             Config::Remove { tool } => {
                 self.catalog

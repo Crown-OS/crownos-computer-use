@@ -159,8 +159,8 @@ def check_vision(agent):
     markup = """<body style="font:64px sans-serif"><canvas width="750" height="200"></canvas>
     <script>const ctx=document.querySelector("canvas").getContext("2d");
     ctx.font="65px sans-serif"; ctx.fillText("Crown Desktop",20,85);
-    setInterval(()=>{ctx.fillStyle=ctx.fillStyle=="#ff0000"?"blue":"red";
-    ctx.fillRect(10,160,100,20);},150);</script>"""
+    let width=10; ctx.fillStyle="red"; setInterval(()=>{
+    ctx.fillRect(10,160,width,20); width+=10;},150);</script>"""
     window = agent.call("open_url",url="data:text/html," + quote(markup))["data"]["window"]["identifier"]
     assert agent.call("watch_window", window=window, wait_ms=5500)["isError"]
     changed=agent.call("watch_window",window=window,wait_ms=3000)
@@ -201,6 +201,14 @@ def check_generated(agent, session, root):
     assert {p.name for p in cache.iterdir()} == {button, field}
     assert all(p.stat().st_size == 0 for p in cache.iterdir())
     assert button not in session("Different").tools()
+    assert agent.call("configure_mcp",action="export",tool="missing")["isError"]
+    profile = agent.call("configure_mcp",action="export",tool=button)["mcpServers"][button]
+    assert profile == dict(command="crownos-computer-use",args=["mcp","--tool",button])
+    limited = session("Limited", args=profile["args"])
+    assert limited.tools() == {button,"begin_task","end_task","list_windows","observe","make_visible","open_url"}
+    assert limited.call(button,window=window,name="Apply")["data"]["bounds"]
+    assert limited.call("configure_mcp", action="generate", window=window)["isError"]
+    assert limited.call("launch",command=["/usr/bin/true"])["isError"]
     fresh = session()
     assert {button, field} <= fresh.tools()
     assert fresh.call("begin_task", title="Other agent")["ok"]
@@ -390,8 +398,8 @@ def run(root, daemon, compositor, probe):
         processes.append(process)
         return process
 
-    def session(client_name="test", cache_home=root):
-        agent = Connection(start(daemon, "mcp", pipe=True, cache_home=cache_home))
+    def session(client_name="test", cache_home=root, args=("mcp",)):
+        agent = Connection(start(daemon, *args, pipe=True, cache_home=cache_home))
         init = agent.send("initialize", dict(protocolVersion="2025-06-18", capabilities={},
                           clientInfo=dict(name=client_name, version="1")))
         agent.receive(init)

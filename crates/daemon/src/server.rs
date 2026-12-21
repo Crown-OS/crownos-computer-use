@@ -57,7 +57,10 @@ fn emit(server: &mut Server, daemon: &mut Daemon, event: WindowEvent) {
             .emit_where(&computer_use::WindowOpened { window }, |caller| {
                 daemon.callers.may_receive_titles(caller)
             }),
-        WindowEvent::Closed(identifier) => server.emit(&computer_use::WindowClosed { identifier }),
+        WindowEvent::Closed(identifier) => {
+            daemon.forget(&identifier);
+            server.emit(&computer_use::WindowClosed { identifier })
+        }
         WindowEvent::Focus(identifier) => server.emit(&computer_use::FocusChanged { identifier }),
         WindowEvent::AgentWorkspace { workspace, change } => {
             daemon.on_workspace_change(workspace, change);

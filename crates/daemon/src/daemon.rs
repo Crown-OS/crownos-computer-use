@@ -677,8 +677,8 @@ impl Daemon {
         identifier: &str,
     ) -> Result<(), DaemonError> {
         self.check_target(peer, identifier)?;
-        self.forget(identifier);
         let workspace = self.own_workspace(peer)?;
+        self.snapshots.forget(&WindowHandle(identifier.to_owned()));
         let window = self.toplevel_of(identifier).unwrap_or(identifier);
         match workspace {
             Some(workspace) => self.compositor.move_to_workspace(window, &workspace)?,

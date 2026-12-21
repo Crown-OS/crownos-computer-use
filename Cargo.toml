@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/elements",
+    "crates/vision",
     "crates/protocol",
     "crates/sources",
     "crates/windows",
@@ -19,6 +20,7 @@ repository = "https://github.com/crown-os/crownos-computer-use"
 
 [workspace.dependencies]
 crownos-ui-elements = { path = "crates/elements" }
+crownos-ui-vision = { path = "crates/vision" }
 crownos-computer-use-protocol = { path = "crates/protocol" }
 crownos-ui-sources = { path = "crates/sources" }
 crownos-window-layer = { path = "crates/windows" }

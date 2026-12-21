@@ -11,6 +11,7 @@ repository.workspace = true
 crownos-computer-use-protocol = { workspace = true }
 crownos-ipc = { workspace = true, features = ["tokio"] }
 crownos-ui-elements = { workspace = true }
+crownos-ui-vision = { workspace = true }
 
 anyhow = { workspace = true }
 base64 = { workspace = true }

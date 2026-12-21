@@ -74,6 +74,11 @@ const TOOLS: &[(&str, &str, &str)] = &[
         r#"{"type":"object","properties":{"username_ref":{"type":"string"},"password_ref":{"type":"string"},"username_name":{"type":"string"},"password_name":{"type":"string"}},"required":["username_ref","password_ref","username_name","password_name"]}"#,
     ),
     (
+        "read_image_text",
+        "Read visible English words locally when the tree is incomplete. Image pixel boxes are approximate. Never use them as refs.",
+        r#"{"type":"object","properties":{"window":{"type":"string","minLength":1}},"required":["window"],"additionalProperties":false}"#,
+    ),
+    (
         "screenshot",
         "A PNG of one window or tab.",
         r#"{"type":"object","properties":{"window":{"type":"string"}},"required":["window"]}"#,
@@ -436,6 +441,7 @@ impl Bridge {
                 | "observe"
                 | "find"
                 | "screenshot"
+                | "read_image_text"
                 | "agent_workspace"
         ) {
             task.before_action(name, &arguments)
@@ -526,6 +532,14 @@ impl Bridge {
                         .await
                         .map_err(daemon_failure)?,
                 )
+            }
+            "read_image_text" => {
+                let WindowArguments { window } = parse(arguments)?;
+                let (info, png) = self.screenshot(window).await.map_err(daemon_failure)?;
+                let reading = crownos_ui_vision::recognize(&png)
+                    .await
+                    .map_err(|err| failure(err.to_string()))?;
+                untrusted(&json!({"width":info.width,"height":info.height,"reading":reading}))
             }
             "screenshot" => {
                 let WindowArguments { window } = parse(arguments)?;

@@ -1,0 +1,16 @@
+[package]
+name = "crownos-ui-vision"
+description = "Read-only text recognition and bounded observation of approved window captures"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["process", "io-util", "time", "macros"] }
+thiserror = { workspace = true }
+serde = { workspace = true }
+
+[lints]
+workspace = true

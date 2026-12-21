@@ -17,7 +17,9 @@ arch=(x86_64)
 url="https://github.com/Crown-OS/crownos-computer-use"
 license=('MIT OR Apache-2.0')
 depends=(glibc gcc-libs at-spi2-core dbus wayland)
-optdepends=('chromium: the agent browser when /etc/crownos/setup.ron names no browser')
+optdepends=('tesseract: local text recognition'
+            'tesseract-data-eng: English text recognition'
+            'chromium: the agent browser when /etc/crownos/setup.ron names no browser')
 makedepends=(cargo clang)
 options=(!lto !debug)
 

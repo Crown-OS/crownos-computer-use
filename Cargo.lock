@@ -496,6 +496,7 @@ dependencies = [
  "crownos-computer-use-protocol",
  "crownos-ipc",
  "crownos-ui-elements",
+ "crownos-ui-vision",
  "rmcp",
  "rustix",
  "serde",
@@ -595,6 +596,15 @@ dependencies = [
  "tokio",
  "tracing",
  "zbus",
+]
+
+[[package]]
+name = "crownos-ui-vision"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

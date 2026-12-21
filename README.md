@@ -2,8 +2,8 @@
 
 The one process the CrownOS compositor trusts to see the desktop for AI agents and act on it.
 Agents never touch Wayland themselves: they launch `crownos-computer-use mcp`, a stdio MCP server
-that forwards to this daemon, and the daemon does the looking and the clicking under the agent's
-name, with a cursor of the agent's own where the compositor offers one.
+that forwards to this daemon. The daemon reads accessible controls and invokes app actions under
+the agent's name. It can also use an agent cursor when the compositor offers one.
 
 Elements come from the best source each window has, in one shape, like Vercel's agent-desktop and
 agent-browser: a CrownUI app's own semantic tree, AT-SPI for GTK, Qt, Electron and Chromium, or
@@ -29,7 +29,7 @@ claude mcp add crownos -- crownos-computer-use mcp
 crownos-events tail                        # window and focus events for hook scripts
 ```
 
-Tools an agent gets: `begin_task`, `end_task`, `list_windows`, `snapshot`, `find`, `act`,
+Tools an agent gets: `begin_task`, `end_task`, `configure_mcp`, `list_windows`, `observe`, `snapshot`, `find`, `act`,
 `type_secret`, `fill_login`, `screenshot`, `focus`, `close`, `make_visible`, `make_hidden`,
 `launch` (with `headless` the program opens on the agent's own workspace, out of the user's way),
 `agent_workspace`, `open_url`. Text read from windows is returned under an `untrusted_content`
@@ -41,6 +41,104 @@ client gives at `initialize`: `claude-code` is "Claude", `codex` is "Codex", `ge
 "Gemini", `opencode` is "opencode", and another client is its own name with a capital letter. The
 compositor gives each agent its colour. The agent is the parent process of `crownos-computer-use
 mcp`, and the bridge tells the daemon its pid in `hello`.
+
+## Guide the user or make an edit
+
+`begin_task` accepts `mode` and `pace_ms`. The defaults are `operate` and 0.
+In `guide` mode the MCP bridge permits reads, workspace lifecycle calls and browser
+marks. It refuses edits, typing, window controls, launches and opening URLs.
+A new `begin_task` replaces both settings. This is a bridge preference. The daemon
+and compositor still enforce their own permissions. For slower demonstrations,
+set a minimum interval of up to 2000 ms between actions. Reads have no added delay.
+
+Use `observe` to read current elements. Combine exact `role`, ASCII case-insensitive
+`name` and substring `text`. It includes status text by default. Set `interactive_only`
+to limit the read to controls. The result includes up to `limit` elements (default 40,
+maximum 100), the total match count, a truncation flag and elapsed time. Each read
+retires old refs for that window. `find` searches the cached snapshot.
+
+For example, request `{"window":"41","role":"button","name":"Save"}` with `observe`.
+After checking the match, use its ref in `act`.
+
+```json
+{"ref":"@s7:e2","action":{"action":"click"},"observe":{"window":"41","name":"Saved","wait_ms":1500}}
+```
+
+The bridge sends the action once. It then reads the specified window immediately.
+With a filter and `wait_ms` it repeats only the read, backing off from 60 to 500 ms.
+The maximum polling budget is five seconds. An in-flight read or takeover can take
+longer. Inspect `data.observation` to confirm the intended change. A timeout or
+failed read after dispatch leaves the outcome uncertain. Never retry a write blindly.
+Without `observe`, `act` returns its usual response.
+
+For a visible agent browser tab, `{"action":"highlight"}` marks a referenced element
+for five seconds without clicking. Use `{"action":"clear_highlight"}` to remove the
+mark early. Native windows do not yet support these actions.
+
+## Generate MCP tools from live controls
+
+Start a task, then call `configure_mcp` with `{"action":"auto","enabled":true}`. This option
+applies to this bridge until disabled or disconnected. Each completed `observe`, including a
+check after an action, discovers supported controls in the tree it has already read.
+The result lists tool names under `data.tools`, or `data.observation.tools` for a check.
+Automatic discovery starts off. It takes no actions and starts no background monitoring.
+
+For one window, use `{"action":"generate","window":"41"}` instead. This reads a fresh tree
+and retires old refs. The bridge sends `notifications/tools/list_changed` when the catalog
+changes. Read `tools/list` for the current schemas. If the client has a fixed tool list,
+use `observe` and `act` or reconnect to load cached tools.
+
+A tool name identifies a source and role. For example, `ui_atspi_button` can use this input.
+
+```json
+{"window":"41","name":"Apply","operation":"activate","observe":{"window":"41","role":"button","name":"Done","wait_ms":1500}}
+```
+
+- Every call reads the specified window again. It requires the source, role and one exact,
+  case-sensitive accessible label. Use the current window ID and check the document or
+  website first. The cache applies across apps and sites. It grants no permissions.
+- `locate` is the default operation. The result gives a fresh ref and bounds relative to
+  the native window or the browser viewport. Unknown bounds are null. Use
+  `observe` with `include_bounds: true` for controls without generated tools.
+- `activate` asks CrownUI, AT-SPI or the browser to activate the control. In the browser,
+  only supported native controls qualify. A custom ARIA widget can require key or pointer
+  events. Without a check, activation returns `dispatched: true` and `verified: false`.
+  With a check, inspect `data.observation`. The match must show the intended change.
+- Generated `type_text` takes a `text` argument. It requires an empty editable field.
+  Browser insertion targets text, search, URL and telephone inputs and text areas directly.
+  The bridge reads the same control again and checks the exact value. A same-window
+  `observe` uses this read first. If verification fails, inspect the window before any
+  further action. Never repeat the write on a timeout.
+- Generated edits require the caller's private workspace and an unprotected control.
+  There is no fallback to cursor input. Guide mode permits location and browser
+  `highlight`. Existing `act` calls retain their separate input behavior.
+- Use `make_visible` for a result or review the user needs to see. It checks the
+  compositor's placement and reports `on_user_workspace`. This cannot tell whether a
+  window is obscured. Other windows stay private. Use a fresh read after a move.
+
+The bridge generates tools inside the running MCP server. It never runs code from the
+window. The cache is under `$XDG_CACHE_HOME/crownos/computer-use/tools-v2/<agent>`.
+The default cache root is `~/.cache`. The directory name is the agent display name
+encoded in hex. Bridges with the same name share the catalog. This name grants no access.
+Each empty file selects a built-in source and role. No labels, window IDs, field values,
+commands or executable code go into the cache. If storage fails, generation continues
+in memory and reports `persistent: false`.
+
+Use `{"action":"list"}` to inspect the catalog and
+`{"action":"remove","tool":"ui_atspi_button"}` to remove a tool. Other bridges check
+for changes when they list, configure, discover or call generated tools. There is no
+background watcher. Turn off automatic discovery to keep a later read from adding a tool
+again. A cached tool can still locate a control when no private workspace is available.
+In this case its edit operations fail.
+
+## Emergency stop and takeover
+
+With the updated Crownpositor, Super+Shift+A (`revoke-agents`) stops the owners of
+all connected agent workspaces, even if they use only app tools. It revokes the
+agent seats. Hidden windows stay private as finished work. Take Over moves them to the
+user and removes the entry if no owner remains. At the workspace limit the compositor
+uses an empty workspace or the active one. Resume preserves existing workspaces.
+Older compositors can revoke cursors without sending Stop to cursorless agents.
 
 ## Each agent's own workspace
 
@@ -55,7 +153,10 @@ reads windows never gets one, and crownbar, which says hello with agent pid 0, n
   windows.
 - **Programs and pages.** `launch` with `headless` sets `WORKSPACE=agent-<n>`. `open_url` opens
   each page in a new window of the agent browser and moves that window to the agent's workspace.
-  `make_hidden` moves a window there.
+  `make_hidden` moves a window there. The daemon checks the target output before
+  acting on an agent window. A refused private workspace returns an error.
+  An ambiguous browser window or unconfirmed move also returns an error. Inspect
+  `list_windows` before retrying because the browser may have opened the page.
 - **Cursor.** The agent's cursor is made at its first pointer action, with `create_cursor_in`,
   and works only in the agent's workspace. Each new `wl_seat` takes the input away from GPUI
   apps, so an agent that never points makes none.
@@ -66,8 +167,9 @@ reads windows never gets one, and crownbar, which says hello with agent pid 0, n
   and sends `paused`. From then on the daemon does nothing for the agent: `act`, `type_secret`
   and `fill_login` answer `Paused`, and `snapshot`, `find`, `screenshot`, `focus`, `close`,
   `make_visible`, `make_hidden`, `launch`, `open_url` and `begin_task` fail with the
-  `error_code::PAUSED` error. The MCP bridge then asks `pause_state` once a second and sends the
-  call again when the agent may go on.
+  `error_code::PAUSED` error. The MCP bridge checks `pause_state` once a second.
+  After Resume, the bridge asks for a new read. It does not replay held requests.
+  The daemon also rejects refs that predate the handover.
 - **Resume.** After `resumed` the agent continues in the same workspace and gets a new cursor
   at its next pointer action.
 - **Stop.** After `stopped` each of those calls answers `Stopped` (or the `error_code::STOPPED`
@@ -165,3 +267,33 @@ cargo run -p crownos-ui-sources --example cdp_dump -- /tmp/profile https://examp
 ```
 
 Sibling CrownOS repositories are path dependencies one directory up, as everywhere in CrownOS.
+
+### Nested MCP test
+
+Use a Wayland host with a Chromium-based agent browser and Python 3. Build the
+sibling compositor and its probe. Run from this repository.
+
+```sh
+(cd ../crownpositor && cargo build --bin compositor --example agent_workspace_probe)
+cargo build --bin crownos-computer-use
+python3 tests/nested_mcp.py target/debug/crownos-computer-use \
+    ../crownpositor/target/debug/compositor \
+    ../crownpositor/target/debug/examples/agent_workspace_probe
+```
+
+The test uses a temporary runtime directory, browser profile and local page.
+It covers workspace placement, missing targets, guidance, takeover, filtered reads
+and delayed verification. It prints the sizes of two structured responses. It also
+checks registration, cache reuse and removal across bridges, memory-only operation,
+a focus redirect, selected text, disabled controls, semantic input and presentation.
+
+Set `TEST_PROFILE=1` to time 40 pairs of interactive snapshots and filtered reads
+after two warm-up pairs. The test alternates call order and checks that each response
+contains one Save button. It reports median and p95 elapsed time at the MCP client.
+
+Set `TEST_GTK=1` for the two-window AT-SPI test. It needs Python
+GObject bindings, GTK 4, a D-Bus daemon and the accessibility service. It starts its
+own session bus. Set `TEST_WORKSPACE_CONTROLS=1` with the updated probe and compositor
+to test the emergency action over the nested control socket. A headless Wayland host
+such as Cage with a headless wlroots backend works when the desktop does not repaint
+the nested compositor.

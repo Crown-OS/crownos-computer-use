@@ -77,43 +77,38 @@ impl Bridge {
         connected.call::<M>(args, fds).await
     }
 
-    /// Sends the request, and while the user holds the agent, waits and sends it again. The
-    /// daemon does nothing with a held request. A stop gives the `STOPPED` error.
-    async fn request<M: MethodMsg>(&self, args: &M::Args, fds: &[OwnedFd]) -> Reply<M::Reply> {
-        loop {
-            let copies = fds
-                .iter()
-                .map(OwnedFd::try_clone)
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(crownos_ipc::Error::Io)?;
-            match self.send::<M>(args, copies).await {
-                Err(crownos_ipc::Error::Remote(remote)) if remote.code == error_code::PAUSED => {
-                    if matches!(self.wait_while_paused().await?, AfterPause::Stopped) {
-                        return Err(stopped());
-                    }
-                }
-                reply => return reply,
+    /// A held call may no longer be appropriate after the user edits the workspace.
+    async fn request<M: MethodMsg>(&self, args: &M::Args, fds: Vec<OwnedFd>) -> Reply<M::Reply> {
+        match self.send::<M>(args, fds).await {
+            Err(crownos_ipc::Error::Remote(remote)) if remote.code == error_code::PAUSED => {
+                Err(match self.wait_while_paused().await? {
+                    AfterPause::Stopped => stopped(),
+                    AfterPause::Resumed => crownos_ipc::Error::Remote(RemoteError::new(
+                        error_code::PAUSED,
+                        "The user resumed. The held call was not replayed. Read the current state before continuing.",
+                    )),
+                })
             }
+            reply => reply,
         }
     }
 
-    /// As `request`, for the requests whose answer is an `ActOutcome`.
+    /// A takeover can change the meaning of a ref. Never resubmit a held ref.
     async fn act_request<M: MethodMsg<Reply = ActOutcome>>(
         &self,
         args: &M::Args,
     ) -> Reply<ActOutcome> {
-        loop {
-            match self.request::<M>(args, &[]).await {
-                Ok(ActOutcome::Paused) => {
-                    if matches!(self.wait_while_paused().await?, AfterPause::Stopped) {
-                        return Ok(ActOutcome::Stopped(STOPPED_MESSAGE.to_owned()));
-                    }
-                }
-                Err(crownos_ipc::Error::Remote(remote)) if remote.code == error_code::STOPPED => {
-                    return Ok(ActOutcome::Stopped(remote.message));
-                }
-                reply => return reply,
+        match self.send::<M>(args, Vec::new()).await {
+            Ok(ActOutcome::Paused) => Ok(match self.wait_while_paused().await? {
+                AfterPause::Stopped => ActOutcome::Stopped(STOPPED_MESSAGE.to_owned()),
+                AfterPause::Resumed => ActOutcome::Failed(
+                    "The user resumed. Read the window again and choose a new ref.".to_owned(),
+                ),
+            }),
+            Err(crownos_ipc::Error::Remote(remote)) if remote.code == error_code::STOPPED => {
+                Ok(ActOutcome::Stopped(remote.message))
             }
+            reply => reply,
         }
     }
 
@@ -139,17 +134,17 @@ impl Bridge {
     }
 
     pub(crate) async fn begin_task(&self, title: String) -> Reply<String> {
-        self.request::<proto::begin_task>(&proto::begin_task { title }, &[])
+        self.request::<proto::begin_task>(&proto::begin_task { title }, Vec::new())
             .await
     }
 
     pub(crate) async fn end_task(&self) -> Reply<()> {
-        self.request::<proto::end_task>(&proto::end_task {}, &[])
+        self.request::<proto::end_task>(&proto::end_task {}, Vec::new())
             .await
     }
 
     pub(crate) async fn list_windows(&self) -> Reply<Vec<WindowInfo>> {
-        self.request::<proto::list_windows>(&proto::list_windows {}, &[])
+        self.request::<proto::list_windows>(&proto::list_windows {}, Vec::new())
             .await
     }
 
@@ -159,7 +154,7 @@ impl Bridge {
                 window,
                 interactive_only,
             },
-            &[],
+            Vec::new(),
         )
         .await
     }
@@ -178,7 +173,7 @@ impl Bridge {
                 name,
                 text,
             },
-            &[],
+            Vec::new(),
         )
         .await
     }
@@ -215,7 +210,7 @@ impl Bridge {
             .map_err(|errno| crownos_ipc::Error::Io(errno.into()))?;
         let mut file = File::from(sink.try_clone().map_err(crownos_ipc::Error::Io)?);
         let info = self
-            .request::<proto::screenshot>(&proto::screenshot { window }, &[sink])
+            .request::<proto::screenshot>(&proto::screenshot { window }, vec![sink])
             .await?;
         let mut png = Vec::with_capacity(usize::try_from(info.png_bytes).unwrap_or_default());
         file.rewind().map_err(crownos_ipc::Error::Io)?;
@@ -224,37 +219,37 @@ impl Bridge {
     }
 
     pub(crate) async fn focus(&self, window: String) -> Reply<()> {
-        self.request::<proto::focus>(&proto::focus { window }, &[])
+        self.request::<proto::focus>(&proto::focus { window }, Vec::new())
             .await
     }
 
     pub(crate) async fn close(&self, window: String) -> Reply<()> {
-        self.request::<proto::close>(&proto::close { window }, &[])
+        self.request::<proto::close>(&proto::close { window }, Vec::new())
             .await
     }
 
     pub(crate) async fn make_visible(&self, window: String) -> Reply<()> {
-        self.request::<proto::make_visible>(&proto::make_visible { window }, &[])
+        self.request::<proto::make_visible>(&proto::make_visible { window }, Vec::new())
             .await
     }
 
     pub(crate) async fn make_hidden(&self, window: String) -> Reply<()> {
-        self.request::<proto::make_hidden>(&proto::make_hidden { window }, &[])
+        self.request::<proto::make_hidden>(&proto::make_hidden { window }, Vec::new())
             .await
     }
 
     pub(crate) async fn launch(&self, command: Vec<String>, headless: bool) -> Reply<u32> {
-        self.request::<proto::launch>(&proto::launch { command, headless }, &[])
+        self.request::<proto::launch>(&proto::launch { command, headless }, Vec::new())
             .await
     }
 
     pub(crate) async fn agent_workspace(&self) -> Reply<String> {
-        self.request::<proto::agent_workspace>(&proto::agent_workspace {}, &[])
+        self.request::<proto::agent_workspace>(&proto::agent_workspace {}, Vec::new())
             .await
     }
 
     pub(crate) async fn open_url(&self, url: String) -> Reply<WindowInfo> {
-        self.request::<proto::open_url>(&proto::open_url { url }, &[])
+        self.request::<proto::open_url>(&proto::open_url { url }, Vec::new())
             .await
     }
 }

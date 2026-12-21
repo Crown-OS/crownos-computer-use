@@ -45,7 +45,7 @@ impl Hold {
 impl Daemon {
     /// Why the caller's requests are not done now, if they are not.
     pub(crate) fn hold(&self, peer: PeerId) -> Option<Hold> {
-        self.agents.get(peer)?.workspace.hold()
+        self.agents.get(peer)?.hold()
     }
 
     /// The caller's hold as the compositor has it at this moment, also when the daemon has
@@ -128,7 +128,7 @@ impl Daemon {
     /// compositor has no agent workspaces.
     pub(crate) fn own_workspace(&mut self, peer: PeerId) -> Result<Option<String>, DaemonError> {
         let agent = self.agents.get_mut(peer).ok_or(DaemonError::NoHello)?;
-        if let Some(hold @ Hold::Stopped) = agent.workspace.hold() {
+        if let Some(hold @ Hold::Stopped) = agent.hold() {
             return Err(DaemonError::Held(hold));
         }
         if let Some(workspace) = agent.workspace.live() {
@@ -235,6 +235,7 @@ impl Daemon {
             .live()
             .map(|workspace| workspace.identifier.clone())
             .unwrap_or_default();
+        agent.retire_refs(self.snapshots.last_id());
         if agent.workspace.apply(change) {
             tracing::info!(target: AUDIT, agent = %agent.name, workspace = %identifier, ?change, state = ?agent.workspace.pause_state(), "agent workspace changed");
         }
@@ -250,6 +251,9 @@ impl Daemon {
             return;
         };
         agent.cursor = CursorState::revoked(reason);
+        if agent.cursor == CursorState::Revoked {
+            agent.retire_refs(self.snapshots.last_id());
+        }
         if reason == RevokeReason::Paused {
             agent.workspace.apply(WorkspaceChange::Paused);
         }

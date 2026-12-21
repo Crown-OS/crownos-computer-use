@@ -5,10 +5,11 @@ use std::hash::Hash;
 
 use crownos_computer_use_protocol::PauseState;
 use crownos_ipc::PeerId;
+use crownos_ui_elements::{ElementRef, SnapshotId};
 use crownos_window_layer::{AgentWorkspaceId, CursorId};
 
 use crate::util::rate::RateLimiter;
-use crate::workspace_state::{CursorState, WorkspaceState, combined_pause_state};
+use crate::workspace_state::{CursorState, Hold, WorkspaceState, combined_pause_state};
 
 pub(crate) const ACTIONS_PER_SECOND: u32 = 20;
 
@@ -31,6 +32,7 @@ pub(crate) struct Agent {
     /// The agent hook was told of the current stop. It is told once, so the agent stops the
     /// tool it was about to run and reports, and its later tools for a new request run.
     pub(crate) stop_reported: bool,
+    retired_through: SnapshotId,
 }
 
 /// A connection said `hello` a second time. Its first introduction stays, with its workspace,
@@ -84,6 +86,7 @@ impl<Peer: Copy + Eq + Hash> Agents<Peer> {
                 cursor: CursorState::default(),
                 limiter: RateLimiter::per_second(ACTIONS_PER_SECOND),
                 stop_reported: false,
+                retired_through: SnapshotId(0),
             },
         );
         Ok(self.next_id)
@@ -139,7 +142,7 @@ impl<Peer: Copy + Eq + Hash> Agents<Peer> {
             combined_pause_state(connections.iter().map(|agent| agent.untold_pause_state()));
         if answer == PauseState::Stopped {
             for agent in &mut connections {
-                if agent.workspace.pause_state() == PauseState::Stopped {
+                if agent.hold() == Some(Hold::Stopped) {
                     agent.stop_reported = true;
                 }
             }
@@ -149,17 +152,42 @@ impl<Peer: Copy + Eq + Hash> Agents<Peer> {
 }
 
 impl Agent {
+    pub(crate) const fn retire_refs(&mut self, latest: SnapshotId) {
+        self.retired_through = latest;
+    }
+
+    pub(crate) fn check_ref(
+        &self,
+        reference: ElementRef,
+    ) -> Result<(), crownos_computer_use_protocol::ActOutcome> {
+        if reference.snapshot.0 <= self.retired_through.0 {
+            return Err(crownos_computer_use_protocol::ActOutcome::Failed(
+                "The workspace changed. Read the window again and choose a new ref.".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) const fn hold(&self) -> Option<Hold> {
+        if matches!(self.cursor, CursorState::Revoked) {
+            return Some(Hold::Stopped);
+        }
+        self.workspace.hold()
+    }
+
     /// The state of this connection, with a stop that was already told counted as running.
     const fn untold_pause_state(&self) -> PauseState {
-        match self.workspace.pause_state() {
-            PauseState::Stopped if self.stop_reported => PauseState::Running,
-            state => state,
+        match self.hold() {
+            Some(Hold::Paused) => PauseState::Paused,
+            Some(Hold::Stopped) if !self.stop_reported => PauseState::Stopped,
+            _ => PauseState::Running,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use anyhow::Context as _;
     use crownos_window_layer::{AgentWorkspace, AgentWorkspaceId, WorkspaceChange};
 
     use super::*;
@@ -180,6 +208,39 @@ mod tests {
         if let Some(agent) = agents.get_mut(peer) {
             agent.workspace.apply(change);
         }
+    }
+
+    #[test]
+    fn cursor_revocation_holds_semantic_calls_and_reports_the_stop_once() -> anyhow::Result<()> {
+        let mut agents = Agents::<u32>::default();
+        agents.register(1, "First".to_owned(), 0, AGENT_PID)?;
+        working(&mut agents, 1, 1);
+        let agent = agents.get_mut(1).context("agent must be registered")?;
+        agent.cursor = CursorState::revoked(crownos_window_layer::RevokeReason::AllAgents);
+        assert_eq!(agent.hold(), Some(Hold::Stopped));
+        assert_eq!(agents.pause_state(AGENT_PID), PauseState::Stopped);
+        assert_eq!(agents.pause_state(AGENT_PID), PauseState::Running);
+        assert_eq!(agents.get(1).and_then(Agent::hold), Some(Hold::Stopped));
+        Ok(())
+    }
+
+    #[test]
+    fn handover_retires_only_the_affected_agents_old_refs() -> anyhow::Result<()> {
+        let mut agents = Agents::<u32>::default();
+        agents.register(1, "First".to_owned(), 0, 1)?;
+        agents.register(2, "Second".to_owned(), 0, 2)?;
+        let first = agents.get_mut(1).context("agent must be registered")?;
+        first.retire_refs(SnapshotId(7));
+        assert!(first.check_ref("@s7:e3".parse()?).is_err());
+        assert!(first.check_ref("@s8:e3".parse()?).is_ok());
+        assert!(
+            agents
+                .get(2)
+                .context("agent must be registered")?
+                .check_ref("@s7:e3".parse()?)
+                .is_ok()
+        );
+        Ok(())
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crownos_window_layer::{
 /// Why the daemon does not do an agent's request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hold {
-    /// The user took over. The agent sends the request again when it may go on.
+    /// The user took over. The agent must read the window after Resume.
     Paused,
     /// The user stopped the task. The agent stops and reports.
     Stopped,

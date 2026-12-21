@@ -259,6 +259,9 @@ impl Daemon {
             Ok(reference) => reference,
             Err(error) => return Ok(ActOutcome::Failed(error.to_string())),
         };
+        if let Err(outcome) = agent.check_ref(reference) {
+            return Ok(outcome);
+        }
         let (snapshot, element) = match self.snapshots.resolve(reference) {
             Ok(found) => found,
             Err(crownos_ui_elements::ResolveError::Stale(_, newer)) => {

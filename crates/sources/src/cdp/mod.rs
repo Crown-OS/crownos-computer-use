@@ -133,18 +133,15 @@ impl Browser {
     /// Fails when the tab is gone.
     pub async fn elements(&self, target_id: &str) -> Result<Vec<Element>, SourceError> {
         let session = self.session(target_id).await?;
-        let ax = self
-            .client()
-            .send("Accessibility.getFullAXTree", json!({}), Some(&session))
-            .await?;
-        let dom = self
-            .client()
-            .send(
+        let (ax, dom) = tokio::try_join!(
+            self.client()
+                .send("Accessibility.getFullAXTree", json!({}), Some(&session)),
+            self.client().send(
                 "DOMSnapshot.captureSnapshot",
                 json!({ "computedStyles": [], "includeDOMRects": true }),
                 Some(&session),
             )
-            .await?;
+        )?;
         Ok(tree::elements(&ax, &dom))
     }
 

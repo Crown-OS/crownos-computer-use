@@ -21,10 +21,11 @@ impl Query {
             && self.text.as_deref().is_none_or(|text| {
                 let text = text.to_lowercase();
                 element.name.to_lowercase().contains(&text)
-                    || element
-                        .value
-                        .as_deref()
-                        .is_some_and(|value| value.to_lowercase().contains(&text))
+                    || !element.secure
+                        && element
+                            .value
+                            .as_deref()
+                            .is_some_and(|value| value.to_lowercase().contains(&text))
             })
     }
 }

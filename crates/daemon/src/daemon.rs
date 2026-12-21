@@ -595,11 +595,7 @@ impl Daemon {
         self.acting_on(peer, identifier);
         if let Some(target) = identifier.strip_prefix(BROWSER_PREFIX) {
             let target = target.to_owned();
-            self.browser()
-                .await?
-                .navigate(&target, "javascript:void(0)")
-                .await
-                .ok();
+            self.browser().await?.bring_to_front(&target).await?;
             return Ok(());
         }
         Ok(self.compositor.focus(identifier)?)

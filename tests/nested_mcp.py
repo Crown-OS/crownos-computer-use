@@ -409,6 +409,11 @@ def run(root, daemon, compositor, probe):
         assert result.get("isError") and "The user stopped" in str(result), result
         if os.environ.get("TEST_WORKSPACE_CONTROLS"):
             check_emergency_stop(session(), other, control)
+        if test := os.environ.get("TEST_SUJA"):
+            subprocess.run([test, "--ignored", "--exact", "nested_private_controls", "--nocapture"],
+                           env=dict(env, SUJA_NESTED_TEST="1"), check=True, timeout=45)
+            cache = root / "crownos/computer-use/tools-v2" / "Suja".encode().hex()
+            assert (cache / "ui_browser_button").is_file()
         print("Nested MCP checks passed")
     finally:
         for process in reversed(processes):

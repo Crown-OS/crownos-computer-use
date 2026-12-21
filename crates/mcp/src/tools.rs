@@ -79,6 +79,11 @@ const TOOLS: &[(&str, &str, &str)] = &[
         r#"{"type":"object","properties":{"window":{"type":"string","minLength":1}},"required":["window"],"additionalProperties":false}"#,
     ),
     (
+        "watch_window",
+        "Wait for the first visual change in one authorized window for up to five seconds. No image is returned. Verify the outcome separately.",
+        r#"{"type":"object","properties":{"window":{"type":"string","minLength":1},"wait_ms":{"type":"integer","minimum":200,"maximum":5000}},"required":["window"],"additionalProperties":false}"#,
+    ),
+    (
         "screenshot",
         "A PNG of one window or tab.",
         r#"{"type":"object","properties":{"window":{"type":"string"}},"required":["window"]}"#,
@@ -119,6 +124,13 @@ const TOOLS: &[(&str, &str, &str)] = &[
         r#"{"type":"object","properties":{"url":{"type":"string"}},"required":["url"]}"#,
     ),
 ];
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WatchArguments {
+    window: String,
+    wait_ms: Option<u64>,
+}
 
 #[derive(Deserialize)]
 struct WindowArguments {
@@ -442,6 +454,7 @@ impl Bridge {
                 | "find"
                 | "screenshot"
                 | "read_image_text"
+                | "watch_window"
                 | "agent_workspace"
         ) {
             task.before_action(name, &arguments)
@@ -540,6 +553,20 @@ impl Bridge {
                     .await
                     .map_err(|err| failure(err.to_string()))?;
                 untrusted(&json!({"width":info.width,"height":info.height,"reading":reading}))
+            }
+            "watch_window" => {
+                let WatchArguments { window, wait_ms } = parse(arguments)?;
+                let ms = wait_ms.unwrap_or(2000);
+                if window.is_empty() || !(200..=5000).contains(&ms) {
+                    return Err(failure("Specify a window and a wait of 200 to 5000 ms."));
+                }
+                let change = crownos_ui_vision::watch(
+                    || async { self.screenshot(window.clone()).await.map(|(_, png)| png) },
+                    std::time::Duration::from_millis(ms),
+                )
+                .await
+                .map_err(daemon_failure)?;
+                CallToolResult::structured(json!(change))
             }
             "screenshot" => {
                 let WindowArguments { window } = parse(arguments)?;

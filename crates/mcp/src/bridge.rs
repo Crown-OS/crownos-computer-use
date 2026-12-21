@@ -22,6 +22,7 @@ const PAUSE_POLL: Duration = Duration::from_secs(1);
 /// The daemon, as one agent's connection.
 pub struct Bridge {
     client: Mutex<Option<AsyncClient>>,
+    pub(crate) task: Mutex<crate::task::Task>,
     agent: OnceLock<String>,
     agent_pid: u32,
 }
@@ -51,6 +52,7 @@ impl Bridge {
     pub fn new(agent: Option<String>, agent_pid: u32) -> Self {
         Self {
             client: Mutex::new(None),
+            task: Mutex::default(),
             agent: agent.map_or_else(OnceLock::new, OnceLock::from),
             agent_pid,
         }

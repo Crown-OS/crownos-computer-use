@@ -6,6 +6,8 @@
 mod action_argument;
 mod agent_name;
 mod bridge;
+mod observe;
+mod task;
 mod tools;
 
 use anyhow::{Context, Result};

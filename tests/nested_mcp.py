@@ -155,6 +155,24 @@ def check_browser(agent, control, workspace):
     assert agent.call("close", window=window)["ok"]
 
 
+def check_vision(agent):
+    markup = """<body style="font:64px sans-serif"><canvas width="750" height="200"></canvas>
+    <script>const ctx=document.querySelector("canvas").getContext("2d");
+    ctx.font="65px sans-serif"; ctx.fillText("Crown Desktop",20,85);
+    setInterval(()=>{ctx.fillStyle=ctx.fillStyle=="#ff0000"?"blue":"red";
+    ctx.fillRect(10,160,100,20);},150);</script>"""
+    window = agent.call("open_url",url="data:text/html," + quote(markup))["data"]["window"]["identifier"]
+    assert agent.call("watch_window", window=window, wait_ms=5500)["isError"]
+    changed=agent.call("watch_window",window=window,wait_ms=3000)
+    assert changed.get("changed") and changed["frames"]>=2, changed
+    reading=agent.call("read_image_text",window=window)
+    assert reading.get("untrusted_content"), reading
+    words = reading["data"]["reading"]["words"]
+    assert any("Desktop" in item["text"] and item["pixels"][2]>0 for item in words), words
+    assert agent.call("close", window=window)["ok"]
+    print("Canvas text recognition and visual change checks passed")
+
+
 def check_generated(agent, session, root):
     markup = """<title>Semantic test</title>
     <button onmousedown="window.pointerUsed = true" onclick="
@@ -407,6 +425,8 @@ def run(root, daemon, compositor, probe):
         assert other.call("make_hidden", window=target["identifier"])["isError"]
         check_browser(agent, control, workspace)
         check_generated(agent, session, root)
+        if os.environ.get("TEST_OCR"):
+            check_vision(agent)
         if os.environ.get("TEST_GTK"):
             check_accessibility(agent)
         assert agent.call("end_task")["ok"]

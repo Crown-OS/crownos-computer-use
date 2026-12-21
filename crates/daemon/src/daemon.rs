@@ -667,7 +667,7 @@ impl Daemon {
         } else {
             None
         };
-        let mut child = std::process::Command::new(program);
+        let mut child = tokio::process::Command::new(program);
         child
             .args(arguments)
             .stdin(Stdio::null())
@@ -676,9 +676,17 @@ impl Daemon {
         if let Some(workspace) = &workspace {
             child.env("WORKSPACE", workspace);
         }
-        let child = child.spawn()?;
-        tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %program, workspace = ?workspace, pid = child.id(), "launched");
-        Ok(child.id())
+        let mut child = child.spawn()?;
+        let pid = child
+            .id()
+            .ok_or_else(|| std::io::Error::other("missing process id"))?;
+        tokio::spawn(async move {
+            if let Err(error) = child.wait().await {
+                tracing::warn!(pid, %error, "could not wait for launched program");
+            }
+        });
+        tracing::info!(target: AUDIT, agent = %self.agents.name(peer), %program, workspace = ?workspace, pid, "launched");
+        Ok(pid)
     }
 }
 

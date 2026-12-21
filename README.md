@@ -30,7 +30,7 @@ crownos-events tail                        # window and focus events for hook sc
 ```
 
 Tools an agent gets: `begin_task`, `end_task`, `configure_mcp`, `list_windows`, `observe`, `snapshot`, `find`, `act`,
-`type_secret`, `fill_login`, `screenshot`, `focus`, `close`, `make_visible`, `make_hidden`,
+`type_secret`, `fill_login`, `read_image_text`, `watch_window`, `screenshot`, `focus`, `close`, `make_visible`, `make_hidden`,
 `launch` (with `headless` the program opens on the agent's own workspace, out of the user's way),
 `agent_workspace`, `open_url`. Text read from windows is returned under an `untrusted_content`
 marker. Nothing is ever typed into an element that holds a secret, and each agent gets at most 20
@@ -45,8 +45,8 @@ mcp`, and the bridge tells the daemon its pid in `hello`.
 ## Guide the user or make an edit
 
 `begin_task` accepts `mode` and `pace_ms`. The defaults are `operate` and 0.
-In `guide` mode the MCP bridge permits reads, workspace lifecycle calls and browser
-marks. It refuses edits, typing, window controls, launches and opening URLs.
+In `guide` mode the MCP bridge permits reads, workspace lifecycle calls and temporary
+outlines. It refuses edits, typing, window controls, launches and opening URLs.
 A new `begin_task` replaces both settings. This is a bridge preference. The daemon
 and compositor still enforce their own permissions. For slower demonstrations,
 set a minimum interval of up to 2000 ms between actions. Reads have no added delay.
@@ -73,7 +73,17 @@ Without `observe`, `act` returns its usual response.
 
 For a visible agent browser tab, `{"action":"highlight"}` marks a referenced element
 for five seconds without clicking. Use `{"action":"clear_highlight"}` to remove the
-mark early. Native windows do not yet support these actions.
+mark early. On a focused native window, Crownpositor can draw a temporary
+outline around a control with known bounds. This requires version 2 of the
+agent workspace protocol. An older compositor can refuse the request.
+
+Use `read_image_text` for English text missing from the tree. Install the optional
+`tesseract` and `tesseract-data-eng` packages for this tool. It reads a permitted
+screenshot locally and returns up to 300 words with confidence scores and image
+pixel boxes. These boxes are approximate and do not grant access to the control.
+Use `watch_window` with `wait_ms` from 200 to 5000 for the first visual change
+in one window. It returns timing and frame counts. Check the actual result
+with a new read. An animation can also trigger this tool.
 
 ## Generate MCP tools from live controls
 
@@ -110,7 +120,7 @@ A tool name identifies a source and role. For example, `ui_atspi_button` can use
   `observe` uses this read first. If verification fails, inspect the window before any
   further action. Never repeat the write on a timeout.
 - Generated edits require the caller's private workspace and an unprotected control.
-  There is no fallback to cursor input. Guide mode permits location and browser
+  There is no fallback to cursor input. Guide mode permits location and
   `highlight`. Existing `act` calls retain their separate input behavior.
 - Use `make_visible` for a result or review the user needs to see. It checks the
   compositor's placement and reports `on_user_workspace`. This cannot tell whether a
@@ -130,6 +140,21 @@ for changes when they list, configure, discover or call generated tools. There i
 background watcher. Turn off automatic discovery to keep a later read from adding a tool
 again. A cached tool can still locate a control when no private workspace is available.
 In this case its edit operations fail.
+
+### Reuse one generated tool in another client
+
+Call `configure_mcp` with `{"action":"export","tool":"ui_browser_button"}` after
+discovery. The returned `mcpServers` entry runs
+`crownos-computer-use mcp --tool ui_browser_button`. The server permits this tool,
+`begin_task`, `end_task`, `list_windows`, `observe`, `open_url` and `make_visible`.
+It accepts only built-in definitions. The profile names a control type. Each
+invocation still needs a live window and label. Removing a cache entry does
+not revoke an exported profile. Export does not change any client settings.
+
+[Suja](../suja/README.md#desktop-tasks) uses the same catalog and connects directly
+to the daemon. See the [workspace review](docs/agent-workspace-review.md) for
+remaining issues and the [research notes](docs/computer-use-research.md) for
+prompting guidance and the local measurements.
 
 ## Emergency stop and takeover
 
@@ -238,7 +263,7 @@ The agents that Suja starts get every text and picture through crownos-redact. T
 - Window titles, snapshot elements and `find` results have each secret replaced by `<secret:NAME>` when the vault knows the value, else by `<secret>`.
 - In a screenshot, the boxes of the elements that show a secret get an opaque fill.
 - A window whose title names a secret file, such as `.env`, is not shown to these agents.
-- A window with no readable text cannot be checked, so its screenshot is refused. OCR for such windows comes later.
+- A window with no readable text cannot be checked, so its screenshot is refused. OCR uses the same capture check.
 - A browser tab that shows a secret is refused as a picture. Its snapshot still works.
 - When the secrets daemon cannot match secrets (it is locked or not running), these agents get an error and nothing else.
 
@@ -286,6 +311,11 @@ It covers workspace placement, missing targets, guidance, takeover, filtered rea
 and delayed verification. It prints the sizes of two structured responses. It also
 checks registration, cache reuse and removal across bridges, memory-only operation,
 a focus redirect, selected text, disabled controls, semantic input and presentation.
+
+Set `TEST_OCR=1` for canvas text and frame changes. Use `TEST_NATIVE_GUIDE=1`
+with `TEST_GTK=1` to check native guidance. For the Suja task, build
+`cargo test -p suja-desktop --test tasks --no-run` in the Suja workspace and set
+`TEST_SUJA` to the absolute path of the printed test executable.
 
 Set `TEST_PROFILE=1` to time 40 pairs of interactive snapshots and filtered reads
 after two warm-up pairs. The test alternates call order and checks that each response

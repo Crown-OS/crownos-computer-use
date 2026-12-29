@@ -246,6 +246,24 @@ mod tests {
     }
 
     #[test]
+    fn interactive_filter_keeps_the_original_element_refs() -> Result<(), &'static str> {
+        let mut store = SnapshotStore::default();
+        let full = store.take(
+            window("fixture"),
+            Source::CrownUi,
+            vec![
+                element("text", "Details", None, &[]),
+                element("button", "Show details", None, &["click"]),
+            ],
+        );
+        let button = full.elements.last().ok_or("missing button")?;
+        let filtered = full.interactive();
+        assert_eq!(filtered.elements.as_slice(), std::slice::from_ref(button));
+        assert_eq!(filtered.element(button.reference), Some(button));
+        Ok(())
+    }
+
+    #[test]
     fn find_matches_role_name_and_text() {
         let mut store = SnapshotStore::default();
         let snapshot = store.take(
